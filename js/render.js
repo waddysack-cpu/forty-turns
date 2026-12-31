@@ -127,10 +127,6 @@
     combustion: 'f M34 0C39 14 55 23 53 43C52 56 42 63 32 63S12 56 11 43C10 33 18 28 20 18C25 22 27 26 27 31C33 25 36 13 34 0Z;c M32 35C40 42 42 47 40 53C37 59 27 59 24 53C22 47 28 42 32 35Z',
 
     // yields and small marks
-    f: 'f M30 20C22 14 8 18 8 35C8 50 19 62 26 62C29 62 30 60.5 32 60.5S35 62 38 62C45 62 56 50 56 35C56 18 42 14 34 20Z;f M33 17C33 6 41 1 51 1C51 12 43 17 33 17Z;k4 M17 36C17 30 20 27 24 26',
-    p: 'r40;f M10 2H44C52 3 55 10 55 20H10Z;f M27 18H38V66H27Z;k3 M27 22H38',
-    g: 'f @32,32,29;k4 @32,32,20;c M27 22h10v20h-10Z',
-    s: 'f M20 0H44V9H41V23L58 48C62 56 57 63 50 63H14C7 63 2 56 6 48L23 23V9H20Z;c M29 9H35V25L43 37H21L29 25Z',
     home: 'f M32 6L62 34H53V58H38V42H26V58H11V34H2Z',
     guard: 'f M8 6H56V30C56 46 44 55 32 61C20 55 8 46 8 30Z;c M17 14H32V50C24 45.5 17 39 17 30Z',
     sleep: 's9 M14 14H48L16 50H50',
@@ -230,6 +226,71 @@
     ctx.restore();
   }
 
+  /* ---------- Yields: corn, gear, coins, flask ---------- */
+
+  const GEAR = (() => {
+    let d = '';
+    for (let i = 0; i < 40; i++) {             // 10 teeth, 4 corners each
+      const a = (i + 0.5) * TAU / 40, r = i % 4 < 2 ? 30 : 23.5;
+      d += (i ? 'L' : 'M') + (32 + Math.cos(a) * r).toFixed(2) + ' ' + (32 + Math.sin(a) * r).toFixed(2);
+    }
+    return d + 'Z';
+  })();
+  const YIELD_ART = {
+    f(g, ink, grad) {
+      g.translate(32, 32); g.rotate(0.56); g.translate(-32, -33);
+      const cob = 'M32 0C43 2 47 16 46 30L43 48H21L18 30C17 16 21 2 32 0Z';
+      const left = 'M33 65C12 62 2 44 6 20C18 26 28 40 33 65Z', right = 'M31 65C52 62 62 44 58 20C46 26 36 40 31 65Z', front = 'M32 66C18 56 19 42 31 29C45 42 46 56 32 66Z';
+      for (const d of [cob, left, right, front]) ink(d);
+      grad(cob, 18, 0, 46, 10, '#ffe45c', '#f2a516');
+      g.save(); g.clip(path(cob)); g.strokeStyle = 'rgba(176,98,8,.62)'; g.lineWidth = 1.7;
+      g.stroke(path('M25 0V50M32 0V50M39 0V50M16 8H48M16 15H48M16 22H48M16 29H48M16 36H48M16 43H48')); g.restore();
+      grad(left, 6, 20, 32, 60, '#a5dc45', '#4b9a1f');
+      grad(right, 58, 20, 32, 60, '#7cc332', '#2f7a18');
+      grad(front, 20, 34, 44, 62, '#b9e85a', '#4f9f22');
+      g.strokeStyle = 'rgba(30,84,14,.55)'; g.lineWidth = 2; g.stroke(path('M32 36V58M13 30C20 38 26 48 29 58M51 30C44 38 38 48 35 58'));
+    },
+    p(g, ink, grad) {
+      ink(GEAR);
+      grad(GEAR, 12, 6, 50, 60, '#ffc27a', '#9a4c14');
+      g.lineWidth = 5; g.strokeStyle = 'rgba(255,222,160,.75)'; g.stroke(path('@32,32,18.5'));
+      g.lineWidth = 2; g.strokeStyle = 'rgba(96,42,8,.55)'; g.stroke(path('@32,32,22'));
+      g.fillStyle = '#4a2208'; g.fill(path('@32,32,11.5'));
+      g.lineWidth = 2; g.strokeStyle = '#ffd79a'; g.stroke(path('M22 38A11.5 11.5 0 0 0 43 35'));
+    },
+    g(g, ink, grad) {
+      const under = 'M5 43C5 36 17 32 31 32S59 37 59 44V51C59 58 46 62 32 62S5 58 5 51Z', coin = '@34,24,22';
+      ink(under); ink(coin);
+      grad(under, 5, 40, 59, 58, '#ffd84a', '#a86f06');
+      g.lineWidth = 2.4; g.strokeStyle = 'rgba(112,70,0,.7)'; g.stroke(path('M5 47C9 54 20 56 32 56S55 54 59 47'));
+      ink(coin, 2.6);
+      grad(coin, 20, 6, 48, 44, '#fff09a', '#d79a12');
+      g.lineWidth = 2.4; g.strokeStyle = 'rgba(150,96,4,.85)'; g.stroke(path('@34,24,16'));
+      g.fillStyle = 'rgba(150,96,4,.9)'; g.fill(path('M34 12L37 20.500H45.500L38.500 25.500L41.300 34L34 28.800L26.700 34L29.500 25.500L22.500 20.500H31Z'));
+      g.lineWidth = 3; g.strokeStyle = '#fffbe0'; g.stroke(path('M17 17C19 11 24 7 29 6'));
+    },
+    s(g, ink, grad) {
+      const glass = 'M24 3H40V21C49 24 55 32 55 41C55 53 45 62 32 62S9 53 9 41C9 32 15 24 24 21Z';
+      ink(glass); ink('M21 4H43', 9);
+      grad(glass, 14, 6, 50, 60, '#e4f7ff', '#8cc9ee');
+      g.save(); g.clip(path(glass)); grad('M5 40C14 34 22 45 32 40S50 35 60 40V66H5Z', 10, 36, 48, 64, '#4fd8ff', '#0a62c4');
+      g.fillStyle = 'rgba(255,255,255,.75)'; g.fill(path('@25,50,2.8')); g.fill(path('@38,53,2')); g.fill(path('@34,46,1.8')); g.restore();
+      g.lineWidth = 4.5; g.strokeStyle = '#d2effc'; g.stroke(path('M21 4H43'));
+      g.lineWidth = 3.4; g.strokeStyle = 'rgba(255,255,255,.95)'; g.stroke(path('M16 37C17 31 21 28 25 26'));
+    },
+  };
+  const YIELD_INK = { f: '#1f3d0d', p: '#43200a', g: '#553400', s: '#0b2f5c' };
+  // Drawn centred on (x, y), `size` wide.
+  function yieldArt(ctx, k, x, y, size) {
+    ctx.save();
+    ctx.translate(x, y); ctx.scale(size / 72, size / 72); ctx.translate(-32, -32);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const ink = (d, w) => { ctx.lineWidth = w || 6; ctx.strokeStyle = YIELD_INK[k]; ctx.stroke(path(d)); };
+    const grad = (d, x0, y0, x1, y1, a, b) => { const g = ctx.createLinearGradient(x0, y0, x1, y1); g.addColorStop(0, a); g.addColorStop(1, b); ctx.fillStyle = g; ctx.fill(path(d)); };
+    YIELD_ART[k](ctx, ink, grad);
+    ctx.restore();
+  }
+
   /* ---------- Tokens and UI icons ---------- */
 
   const ROUND = { civilian: 1, recon: 1 };
@@ -283,7 +344,7 @@
       ctx.fillStyle = g; ctx.fill();
       glyph(ctx, name, c, c, s * 0.62, CREAM, color);
     };
-    if (YIELD_COLOR[name]) glyph(ctx, name, c, c, s * 0.92, YIELD_COLOR[name], CREAM);
+    if (YIELD_COLOR[name]) yieldArt(ctx, name, c, c, s);
     else if (DATA.UNITS[name]) { ctx.translate(c, c * 0.98); paintToken(ctx, name, s * 1.02, '#4a3c2d', '#c9b68a', true); }
     else if (DATA.BUILDINGS[name]) badge('#97532a', 'square');
     else if (DATA.WONDERS[name]) badge('#9a7414', 'octagon');
@@ -1129,17 +1190,21 @@
     function drawYields(state, p, i) {
       const y = FT.rules && FT.rules.tileYield ? FT.rules.tileYield(state, p, i) : DATA.TERRAIN[state.tiles[i].t].y;
       const kinds = ['f', 'p', 'g', 's'].filter(k => y[k] > 0); if (!kinds.length) return;
-      const s = clamp(cam.r * 0.25, 7, 18), step = s * 0.52, gap = s * 0.2, width = k => y[k] > 4 ? s * 1.65 : s + (y[k] - 1) * step;
-      let total = -gap; for (const k of kinds) total += width(k) + gap;
-      const t = state.tiles[i], cx = sx(CENTER[i].x), cy = sy(CENTER[i].y) + cam.r * (t.r ? 0.02 : 0.46);
-      let x = cx - total / 2;
-      ctx.fillStyle = 'rgba(255,248,226,.8)'; roundRect(x - s * 0.24, cy - s * 0.66, total + s * 0.48, s * 1.32, s * 0.5); ctx.fill();
-      const dp = Math.round(s * dpr), dq = paintSize(dp);
+      // As in Civ: a dark plate per yield with 1 to 4 icons on it, a number from 5 up.
+      const wide = k => y[k] === 1 || y[k] === 2 ? 1 : 2, columns = kinds.reduce((n, k) => n + wide(k), 0);
+      const t = state.tiles[i], s = Math.min(clamp(cam.r * 0.27, 7, 22), cam.r * 1.5 / (columns + 0.2 * kinds.length)), gap = s * 0.2;
+      const cx = sx(CENTER[i].x), cy = sy(CENTER[i].y) + cam.r * (t.r ? -0.24 : 0.3), dp = Math.max(1, Math.round(s * dpr)), dq = paintSize(dp);
+      let x = cx - (columns * s + gap * (kinds.length - 1)) / 2;
       for (const k of kinds) {
-        const cv = sprite('y' + k + dq, dq, dq, c => glyph(c, k, 0, 0, dq * 0.94, YIELD_COLOR[k], CREAM));
-        if (y[k] > 4) { px(); stamp(cv, x + s / 2, cy, 1, dp / dq); css(); label(y[k], x + s * 1.3, cy + 0.5, s * 0.95, INK); }
-        else { px(); for (let q = 0; q < y[k]; q++) stamp(cv, x + s / 2 + q * step, cy, 1, dp / dq); css(); }
-        x += width(k) + gap;
+        const n = y[k], w = wide(k) * s, h = n === 1 || n > 4 ? s : 2 * s, mx = x + w / 2;
+        ctx.fillStyle = 'rgba(22,20,18,.82)'; roundRect(x - s * 0.06, cy - h / 2 - s * 0.06, w + s * 0.12, h + s * 0.12, s * 0.42); ctx.fill();
+        const spots = n === 1 ? [[mx, cy]] : n === 2 ? [[mx, cy - s / 2], [mx, cy + s / 2]]
+          : n === 3 ? [[mx, cy - s / 2], [mx - s / 2, cy + s / 2], [mx + s / 2, cy + s / 2]]
+          : n === 4 ? [[mx - s / 2, cy - s / 2], [mx + s / 2, cy - s / 2], [mx - s / 2, cy + s / 2], [mx + s / 2, cy + s / 2]] : [[mx - s / 2, cy]];
+        const cv = sprite('y' + k + dq, dq, dq, c => yieldArt(c, k, 0, 0, dq * 0.94));
+        px(); for (const [ax, ay] of spots) stamp(cv, ax, ay, 1, dp / dq); css();
+        if (n > 4) label(n, mx + s * 0.48, cy + 0.5, s * 0.9, '#fff');
+        x += w + gap;
       }
     }
 
