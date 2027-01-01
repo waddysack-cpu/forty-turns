@@ -40,6 +40,13 @@
   const isScout = u => def(u).cls === 'recon';
   const isArmy = u => !isCivil(u) && !isAir(u) && !isShip(u) && !isScout(u);
   const AIR = { tech: 0.55, war: 1.2, full: 5, peace: 12, most: 18, build: 8, first: 4, fields: 0.8, field: 1500 };   // how much the air counts: research, will to fight with `full` aircraft, how many in peace and at most, how gladly they are built, from which era on it goes straight for them, which part of the cities gets an airfield and what one is worth
+  // The race to Mars of the other side. watch: from how many turns before their win on we get ready; ramp: until it is all that counts; tech, rocket: turns
+  // they need for a technology and a project; push: will to fight; aim: how much the city with the spaceport is preferred; raid: how many run to the spaceport; ward: guards on our own;
+  // lead: what is left of the push when we are well ahead of them; heli: how much better a soldier is who flies.
+  const SPACE = { watch: 65, ramp: 20, tech: 3, rocket: 8, push: 0.3, aim: 30, raid: 6, ward: 1, lead: 0.3, heli: 20 };
+  // Aircraft open the door, somebody has to walk through it. base, perPlane: soldiers wanted in an air war; build: how gladly they are made then;
+  // band: so many set out together; takers: of these so many who can walk into a city.
+  const TROOPS = { base: 5, perPlane: 0.3, build: 1, band: 5, takers: 5 };
   const punchOf = U => Math.max(U.rstr || 0, U.str + (U.att || 0));
   const punch = u => punchOf(def(u));
 
@@ -113,8 +120,20 @@
     g.airMind = g.level.noise < 0.5;
     g.myAir = bestAir(me.techs); g.foeAir = g.airMind ? bestAir(state.players[foe].techs) : 0;
     g.planes = g.units.filter(isAir);
+    g.race = race(g);
     return g;
   }
+  // How near the other side is to Mars, from what everybody is told: their technologies, their finished projects and, once we have explored that city, where the spaceport is.
+  function race(g) {
+    const { R, state, foe } = g, none = { eta: 999, mine: 999, alarm: 0, port: null };
+    if (!g.airMind) return none;
+    const { left, at } = R.spaceRace(state, foe), goal = D.PROJECTS.marscolony.tech, techs = state.players[foe].techs;
+    const far = (p, list, n) => n * SPACE.rocket + (list.includes(goal) ? 0 : R.techPath(state, p, goal).length * SPACE.tech);
+    const eta = far(foe, techs, left.length), mine = far(g.p, g.me.techs, R.spaceRace(state, g.p).left.length);
+    return { eta, mine, alarm: clamp((SPACE.watch - eta) / SPACE.ramp, 0, 1), port: at };
+  }
+  // The city to take against it: the one with the spaceport, and as long as nobody has seen that, their capital.
+  const launcher = (g, c) => !c.minor && (g.race.port !== null ? c.districts && c.districts.spaceport === g.race.port : !!c.capital);
   function bestAir(techs) {
     let top = 0;
     for (const U of Object.values(D.UNITS)) if (U.domain === 'air' && techs.includes(U.tech)) top = Math.max(top, punchOf(U));
@@ -243,18 +262,26 @@
 
   // ---------- Fighting ----------
 
-  // A rival who builds rockets: whoever gets onto the spaceport sets it on fire.
+  // A rival who builds rockets: whoever gets onto the spaceport sets it on fire, stays there, and does it again as soon as it is repaired.
   function sabotage(g) {
-    if (!g.state.players[g.foe].techs.includes(D.DISTRICTS.spaceport.tech) || g.level.noise > 0.5) return;
-    for (const c of g.foeCities) {
-      const at = c.districts.spaceport;
-      if (at === undefined || g.R.repairTurns(g.state, c, 'spaceport') > 1) continue;
-      const on = g.unitOn.get(at);
-      if (on && g.R.canPillage(g.state, on)) { g.orders.units[on.id] = { t: 'pillage' }; finish(g, on, at); continue; }
-      if (on || g.foeAt.has(at)) continue;
-      const b = best(g.army, u => !g.done.has(u.id) && !g.guards.has(u.id) && u.hp >= 40 && reach(g, u).includes(at) ? u.hp + punch(u) : null);
-      if (b) move(g, b.x, at);
+    const at = g.race.port;
+    if (at === null) return;
+    const c = g.foeCities.find(x => x.districts.spaceport === at), rest = c ? g.R.repairTurns(g.state, c, 'spaceport') : 0, on = g.unitOn.get(at);
+    if (on && isArmy(on)) {
+      if (g.R.canPillage(g.state, on)) { g.orders.units[on.id] = { t: 'pillage' }; finish(g, on, at); } else hold(g, on);
+      return;
     }
+    if (on || g.foeAt.has(at) || rest > 2) return;
+    const b = best(g.army, u => !g.done.has(u.id) && !g.guards.has(u.id) && u.hp >= 30 && reach(g, u).includes(at) ? u.hp + punch(u) : null);
+    if (b) move(g, b.x, at);
+  }
+  // A few fast ones do not wait for the siege: they run past the walls to the spaceport.
+  function raid(g) {
+    const first = g.foeCities.find(c => c.capital), at = g.race.port !== null ? g.race.port : first ? first.at : g.home ? HEX.mirror(g.home.at) : null;
+    if (at === null || !g.race.alarm || g.unitOn.has(at) || g.race.port === null && (first || g.known[at])) return;
+    const turns = u => field(g, at, kindOf(g, u))[u.at] / g.R.movesOf(g.state, u);
+    const team = g.army.filter(u => !g.done.has(u.id) && !g.guards.has(u.id) && u.hp >= 55 && def(u).cls !== 'siege' && turns(u) <= 12).sort((a, b) => turns(a) - turns(b) || a.id - b.id).slice(0, SPACE.raid);
+    for (const u of team) walk(g, u, field(g, at, kindOf(g, u)), { brave: true });
   }
 
   // Worth of a blow against our own soldiers' lives, in points that only matter compared with each other.
@@ -298,6 +325,7 @@
       if (isCivil(e)) s = 90;
       if (e.emb) s += 15;
       if (near) s += 12;
+      if (t === g.race.port) s += 40;      // whoever stands on the spaceport keeps us from burning it
       if (e.owner === 2 && !near) s -= 4;
       s -= v.back * (isAir(u) ? 1.1 : 0.9);
       if (v.attackerDies) s -= 60;
@@ -371,6 +399,7 @@
     // They are on their way to Mars and we are not: the only way to stop them.
     const ours = me.projects.filter(x => ROCKETS.includes(x)).length;
     if (rockets > ours) v += 0.35 * (rockets - ours) + 0.2;
+    v += SPACE.push * g.race.alarm * (g.race.mine + 6 < g.race.eta ? SPACE.lead : 1);
     return clamp(v, 0, 1.5);
   }
 
@@ -384,7 +413,7 @@
     const list = g.foeCities.slice();
     // The map is a mirror image: their capital is expected where ours would be on the other side.
     const mirror = HEX.mirror(g.home.at);
-    if (!list.length && g.ambition >= 0.6 && !g.known[mirror]) list.push({ id: 0, owner: g.foe, at: mirror, hp: 200, pop: 6, capital: true, guessed: true });
+    if ((!list.length || g.race.alarm > 0 && !list.some(c => launcher(g, c))) && g.ambition >= 0.6 && !g.known[mirror]) list.push({ id: 0, owner: g.foe, at: mirror, hp: 200, pop: 6, capital: true, guessed: true });
     const picks = g.ambition >= 0.4 ? list : g.ambition > 0 ? list.filter(c => from(c) <= 14) : [];
     // City-states next door are easy prey for whoever likes that.
     const greedy = g.style.war >= 0.5 && !g.lost && g.turn >= 25;
@@ -393,7 +422,7 @@
       const d = from(c);
       if (d >= FAR) return null;
       const t = guess(g, c);
-      return -d - (t.str - g.ref) * 0.25 + (c === g.lost ? 60 : 0) + (c.capital ? 4 : 0) + (space && c.districts && c.districts.spaceport !== undefined ? 25 : 0)
+      return -d - (t.str - g.ref) * 0.25 + (c === g.lost ? 60 : 0) + (c.capital ? 4 : 0) + (space && c.districts && c.districts.spaceport !== undefined ? 25 : 0) + (launcher(g, c) ? SPACE.aim * g.race.alarm : 0)
         + 1.5 * Math.min(8, g.army.filter(u => HEX.dist(u.at, c.at) <= 6 && !g.guards.has(u.id)).length) - (c.minor ? 3 : 0) + (c.hp < g.R.cityMaxHp(g.state, c.guessed ? g.home : c) * 0.5 && !c.guessed ? 8 : 0);
     });
     if (!pick) return;
@@ -411,6 +440,8 @@
     g.ratio = assault(g, target, force.concat(wing));
     // Units at the gates need less to go on than units at home need to set out: no dithering.
     g.marching = g.ratio >= (g.middle <= 12 ? nerve * 0.6 : nerve);
+    // Not one after another: a band sets out together, or nobody does.
+    if (g.airMind && g.myAir > 0 && g.middle > 8 && force.filter(u => !isShip(u)).length < TROOPS.band) g.marching = false;
     const engaged = near.some(u => !isShip(u) && f[u.at] <= 4), ready = near.length ? assault(g, target, near.concat(over)) : 0;
     g.storming = g.marching && ready >= nerve * (engaged ? 0.5 : 0.85) && (near.length * 2 >= force.length || ready >= nerve * 1.4);
   }
@@ -433,6 +464,12 @@
       const b = best(g.army, u => g.guards.has(u.id) || f[u.at] > 14 ? null
         : -f[u.at] * 3 + (u.at === c.at ? 6 : 0) + (isShooter(u) ? 3 : 0) - (def(u).cls === 'mounted' || def(u).cls === 'siege' ? 4 : 0) + (g.foeAir && def(u).aa ? 6 : 0) - punch(u) * 0.05);
       if (b) g.guards.set(b.x.id, c);
+    }
+    // Nobody can burn down what one of ours stands on.
+    const home = SPACE.ward && g.airMind ? g.cities.find(c => c.districts.spaceport !== undefined) : null;
+    if (home) {
+      const at = home.districts.spaceport, f = field(g, at, LAND), b = best(g.army, u => g.guards.has(u.id) || f[u.at] > 14 ? null : -f[u.at] * 3 + (u.at === at ? 8 : 0) - (def(u).cls === 'siege' ? 8 : 0) + (def(u).aa ? 2 : 0));
+      if (b) g.guards.set(b.x.id, { at });
     }
   }
 
@@ -518,8 +555,9 @@
     // In a storm the guns choose their places first: the others fill what is left around them.
     const own = list.filter(u => g.force.has(u.id)).sort((a, b) => (g.storming ? isShooter(b) - isShooter(a) : 0) || f[a.at] - f[b.at] || a.id - b.id);
     const guns = own.filter(isShooter), ready = !guns.length || guns.filter(u => f[u.at] <= 9).length * 2 >= guns.length;
+    const ground = f;
     for (const u of own) {
-      const d = HEX.dist(u.at, target.at);
+      const d = HEX.dist(u.at, target.at), f = def(u).flies ? field(g, target.at, FLY) : ground;
       if (!g.storming) {
         if (g.fire[u.at]) retreat(g, u);
         else if (f[u.at] < g.middle - 3 || d <= 3) hold(g, u);
@@ -924,8 +962,8 @@
 
   const roleOf = U => U.cls === 'siege' ? 'siege' : U.rng ? 'gun' : U.cls === 'mounted' ? 'horse' : 'foot';
   function armyNeeds(g) {
-    const n = g.cities.length, count = { siege: 0, gun: 0, horse: 0, foot: 0, sea: 0, air: 0 };
-    const add = (id, k) => { const U = D.UNITS[id]; if (U.cls === 'civilian' || U.cls === 'recon') return; count[U.domain !== 'land' ? U.domain : roleOf(U)] += k; };
+    const n = g.cities.length, count = { siege: 0, gun: 0, horse: 0, foot: 0, sea: 0, air: 0 }; let takers = 0;
+    const add = (id, k) => { const U = D.UNITS[id]; if (U.cls === 'civilian' || U.cls === 'recon') return; count[U.domain !== 'land' ? U.domain : roleOf(U)] += k; if (U.domain === 'land' && !U.rng) takers += k; };
     for (const u of g.units) add(u.type, 1);
     for (const c of g.cities) if (c.queue[0] && D.UNITS[c.queue[0]]) add(c.queue[0], 1);
     const soldiers = count.siege + count.gun + count.horse + count.foot;
@@ -940,6 +978,8 @@
       arming = g.ratio < nerve;
       want = Math.max(want, soldiers < 7 + n + g.era ? (g.ratio < nerve ? soldiers + 1 + Math.ceil(n / 3) : soldiers) : 0, 5 + n * 0.5);
     }
+    const airWar = g.airMind && g.myAir > 0 && g.ambition >= 0.4;
+    if (airWar) want = Math.max(want, TROOPS.base + count.air * TROOPS.perPlane);
     if (g.prize || g.lost) want += 3;
     if (g.ambition >= 0.4 && g.gold > 800) want = Math.max(want, soldiers + g.gold / 1200);
     const most = 9 + n * 2.5;     // nobody can use more than that, and every one of them takes time
@@ -950,7 +990,7 @@
     const planesWanted = g.era < 5 ? 0 : !g.airMind ? Math.round((g.ambition >= 0.4 ? 4 : 1) * g.style.army)
       : Math.round(((g.ambition >= 0.4 ? Math.min(AIR.most, 4 + n) : AIR.peace) + (g.foeAir ? n * 0.5 : 0)) * g.style.army);
     const fighters = g.planes.filter(u => def(u).aa).length, flak = g.army.filter(u => def(u).aa).length;
-    g.needs = { count, soldiers, short: want - soldiers, most, arming, ships: ships - count.sea, planes: planesWanted - count.air, fighters, flak };
+    g.needs = { count, soldiers, short: want - soldiers, most, arming, ships: ships - count.sea, planes: planesWanted - count.air, fighters, flak, takers, airWar };
   }
 
   // Which of the units this city can make suits us best.
@@ -966,11 +1006,14 @@
       if (role === 'gun') v += count.gun < soldiers * 0.4 ? 7 : -8;
       if (role === 'foot') v += count.foot < soldiers * 0.35 ? 9 : 0;
       if (role === 'horse') v += count.horse < soldiers * 0.25 ? 2 : -6;
+      if (role === 'horse' && g.race.alarm && count.horse < SPACE.raid) v += 14 * g.race.alarm;
+      if (U.flies && (g.needs.airWar || g.race.alarm)) v += SPACE.heli;
+      if (g.needs.airWar) v += U.rng ? (role === 'siege' ? -14 : 0) : g.needs.takers < TROOPS.takers ? 20 : 4;
       if (U.cls === 'antimounted') v += horses ? 8 : -3;
       if (U.aa && g.foeAir && g.needs.flak < g.cities.length * 0.7) v += 16;
       return v;
     });
-    if (land && soldiers < g.needs.most * 1.4) out.set(land.x.id, short > 0 ? (arming || g.ambition > 1 ? 4.5 : 1.8 + Math.min(2.5, short * 0.6)) : 0.05);
+    if (land && soldiers < g.needs.most * 1.4) out.set(land.x.id, short > 0 ? Math.max(arming || g.ambition > 1 ? 4.5 : 1.8 + Math.min(2.5, short * 0.6), g.needs.airWar ? AIR.build * TROOPS.build * (1.6 + g.ambition + Math.min(1.5, short * 0.25)) : 0) : 0.05);
     const ship = pick('sea', x => punchOf(D.UNITS[x.id]) + (D.UNITS[x.id].rng ? 4 : 0) - x.cost * 0.05);
     if (ship) out.set(ship.x.id, ships > 0 ? 1.3 + ships * 0.3 : 0.02);
     const plane = pick('air', x => punchOf(D.UNITS[x.id]) + (D.UNITS[x.id].cls === 'air' && D.UNITS[x.id].vsCity > 0 && besiege ? 12 : 0) + (g.foeAir && D.UNITS[x.id].aa && g.needs.fighters < g.cities.length * 0.5 ? 18 : 0) - x.cost * 0.05);
@@ -1184,6 +1227,7 @@
     warPlan(g);
     sabotage(g);
     fight(g);
+    raid(g);
     upgrades(g);
     settlers(g);
     soldiers(g);
