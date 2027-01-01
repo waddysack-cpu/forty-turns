@@ -47,6 +47,12 @@
   // Aircraft open the door, somebody has to walk through it. base, perPlane: soldiers wanted in an air war; build: how gladly they are made then;
   // band: so many set out together; takers: of these so many who can walk into a city.
   const TROOPS = { base: 5, perPlane: 0.3, build: 1, band: 5, takers: 5 };
+  // What a strong human player taught it. army: size of the army as long as nobody threatens us; calm: most will to fight the other player before we have aircraft; bank: gold kept
+  // for bad days instead; builder: no builder before this turn; huts, hutsTill: how far and until when everybody runs for gifts; gardens, gardensTill: how much more the Hanging Gardens
+  // are worth early; vassal: soldiers for taking a city-state the other side is suzerain of (never another one), 0 = old habits; front: how much a place for a city towards
+  // the other player is worth; walls: none before this turn unless somebody comes; honour, statecraft: worth of these policies; tree: how little a tree counts that is far from full.
+  const COACH = { army: 0.6, calm: 0, bank: 0, builder: 20, huts: 14, hutsTill: 80, gardens: 3, gardensTill: 45, vassal: 4, front: 8, walls: 70, honour: 0.3, statecraft: 1.6, tree: 0.7, lasting: 1.6, end: 165, plans: 3 };
+  const PLAIN = { army: 1, calm: 9, bank: 0, builder: 0, huts: 4, hutsTill: 999, gardens: 1, gardensTill: 0, vassal: 0, front: 0, walls: 0, honour: 1, statecraft: 1, tree: 1.5, lasting: 0, end: 165, plans: 1 };   // a beginner knows nothing of it
   const punchOf = U => Math.max(U.rstr || 0, U.str + (U.att || 0));
   const punch = u => punchOf(def(u));
 
@@ -118,6 +124,7 @@
     g.foeRef = Math.max(20, bestStrength(g, state.players[foe].techs));    // and one of theirs; their techs show in our prices
     // The air: how strong the aircraft are that both sides know how to build. A beginner never thinks of it.
     g.airMind = g.level.noise < 0.5;
+    g.coach = g.airMind ? COACH : PLAIN;
     g.myAir = bestAir(me.techs); g.foeAir = g.airMind ? bestAir(state.players[foe].techs) : 0;
     g.planes = g.units.filter(isAir);
     g.race = race(g);
@@ -295,6 +302,7 @@
       const steps = U.rng ? null : new Set(reach(g, u).concat(u.at));
       for (const t of R.attackTargets(state, u, vis)) {
         const city = g.cityOn.get(t) || null, e = city ? null : g.foeAt.get(t);
+        if (city && city.owner === g.foe && !g.ambition && !g.myAir && g.coach.calm < 1 && city.hp > 20) continue;      // it heals, and we do not mean to take it
         if ((!city && !e) || (city && city.minor && city !== g.target) || (level.slip && g.rnd() < level.slip)) continue;
         // The tile it would strike from: the best defended one next to the target.
         let from = u.at;
@@ -400,6 +408,8 @@
     const ours = me.projects.filter(x => ROCKETS.includes(x)).length;
     if (rockets > ours) v += 0.35 * (rockets - ours) + 0.2;
     v += SPACE.push * g.race.alarm * (g.race.mine + 6 < g.race.eta ? SPACE.lead : 1);
+    // On the ground alone nobody takes a player's city in time. Only when they are close to Mars there is nothing to lose.
+    if (!g.myAir && g.race.alarm < 0.5 && !rockets) v = Math.min(v, g.coach.calm);
     return clamp(v, 0, 1.5);
   }
 
@@ -416,8 +426,8 @@
     if ((!list.length || g.race.alarm > 0 && !list.some(c => launcher(g, c))) && g.ambition >= 0.6 && !g.known[mirror]) list.push({ id: 0, owner: g.foe, at: mirror, hp: 200, pop: 6, capital: true, guessed: true });
     const picks = g.ambition >= 0.4 ? list : g.ambition > 0 ? list.filter(c => from(c) <= 14) : [];
     // City-states next door are easy prey for whoever likes that.
-    const greedy = g.style.war >= 0.5 && !g.lost && g.turn >= 25;
-    const towns = greedy ? g.states.filter(c => from(c) <= 12 && g.R.suzerainOf(g.state, c.id) !== g.p) : [];
+    const greedy = (g.coach.vassal || g.style.war >= 0.5) && !g.lost && g.turn >= 25;
+    const towns = greedy ? g.states.filter(c => from(c) <= 12 && (g.coach.vassal ? g.R.suzerainOf(g.state, c.id) === g.foe && guess(g, c).str <= g.ref + 14 : g.R.suzerainOf(g.state, c.id) !== g.p)) : [];
     const pick = best(picks.concat(towns), c => {
       const d = from(c);
       if (d >= FAR) return null;
@@ -529,25 +539,46 @@
     if (g.marching) march(g, todo());
     camps(g, todo);
     settlersWatch(g, todo);
-    // Small gifts on the way.
-    for (const u of todo()) {
-      const hut = best(HEX.within(u.at, 4), i => g.known[i] && g.tiles[i].hut && !g.taken.has(i) && !dangers(g, i).length ? -field(g, i, LAND)[u.at] : null);
-      if (hut && hut.s > -8) walk(g, u, field(g, hut.x, LAND));
-    }
+    huts(g, g.coach.huts > PLAIN.huts ? todo().concat(g.units.filter(u => isScout(u) && !g.done.has(u.id))) : todo());
     // Old men with spears go home when there are enough others.
     const many = army.length - (9 + g.cities.length * 2.5);
     if (many > 0) {
       for (const u of todo().filter(x => punch(x) < g.ref - 25 && !dangers(g, x.at).length).sort((a, b) => punch(a) - punch(b) || a.id - b.id).slice(0, 2)) { g.orders.units[u.id] = { t: 'disband' }; g.done.add(u.id); }
     }
     // The rest waits where the enemy would come from, a few in every city that looks at him.
-    const toward = g.target ? g.target.at : g.foeCities.length ? null : g.home ? HEX.mirror(g.home.at) : 0;
+    const aim = g.target && !(g.coach.vassal && g.target.minor) ? g.target : null;
+    const toward = aim ? aim.at : g.foeCities.length ? null : g.home ? HEX.mirror(g.home.at) : 0;
     const dist = c => toward !== null ? HEX.dist(c.at, toward) : Math.min(...g.foeCities.map(e => HEX.dist(e.at, c.at)));
-    const fronts = g.cities.slice().sort((a, b) => dist(a) - dist(b) || a.id - b.id).slice(0, g.target ? 1 : 3);
+    const fronts = g.cities.slice().sort((a, b) => dist(a) - dist(b) || a.id - b.id).slice(0, aim ? 1 : 3);
     todo().forEach((u, k) => {
       if (!fronts.length) { hold(g, u); return; }
       const near = fronts.find(c => HEX.dist(c.at, u.at) <= 3 && u.at !== c.at);
       if (near && !g.taken.has(u.at)) hold(g, u); else station(g, u, (near || fronts[k % fronts.length]).at, 3);
     });
+  }
+
+  // Gifts on the map, before the other player gets them. Everybody runs for the one he reaches first.
+  function huts(g, list) {
+    const far = g.turn <= g.coach.hutsTill ? g.coach.huts : PLAIN.huts;
+    if (far <= PLAIN.huts) {
+      for (const u of list) {
+        const hut = best(HEX.within(u.at, far), i => g.known[i] && g.tiles[i].hut && !g.taken.has(i) && !dangers(g, i).length ? -field(g, i, LAND)[u.at] : null);
+        if (hut && hut.s > -8) walk(g, u, field(g, hut.x, LAND));
+      }
+      return;
+    }
+    g.hutsGone = g.hutsGone || new Set();
+    const all = [];
+    for (let i = 0; i < HEX.N; i++) if (g.known[i] && g.tiles[i].hut && !g.hutsGone.has(i) && !dangers(g, i).length) for (const u of list) {
+      const d = HEX.dist(u.at, i) <= far ? field(g, i, LAND)[u.at] / def(u).mv : FAR;
+      if (d <= far / 1.5) all.push({ u, i, d });
+    }
+    all.sort((a, b) => a.d - b.d || a.u.id - b.u.id || a.i - b.i);
+    for (const { u, i } of all) {
+      if (g.done.has(u.id) || g.hutsGone.has(i)) continue;
+      g.hutsGone.add(i);
+      walk(g, u, field(g, i, LAND));
+    }
   }
 
   function march(g, list) {
@@ -556,7 +587,17 @@
     const own = list.filter(u => g.force.has(u.id)).sort((a, b) => (g.storming ? isShooter(b) - isShooter(a) : 0) || f[a.at] - f[b.at] || a.id - b.id);
     const guns = own.filter(isShooter), ready = !guns.length || guns.filter(u => f[u.at] <= 9).length * 2 >= guns.length;
     const ground = f;
+    // The walls are down but our own guns stand in the way of who could walk in: the one in front makes room.
+    if (g.coach.vassal && g.storming && target.hp <= 30 && !own.some(u => !isShooter(u) && HEX.dist(u.at, target.at) <= 1)) {
+      const walker = own.find(u => !isShooter(u) && !g.done.has(u.id) && f[u.at] < 12);
+      if (walker && !reach(g, walker).some(i => f[i] < f[walker.at] && free(g, walker, i))) {
+        const gun = best(guns.filter(u => !g.done.has(u.id) && f[u.at] < f[walker.at]), u => -HEX.dist(u.at, walker.at) * 2 - f[u.at]);
+        const away = gun && best(reach(g, gun.x), i => free(g, gun.x, i) && f[i] > f[gun.x.at] && !D.TERRAIN[g.tiles[i].t].sea ? -Math.abs(HEX.dist(i, target.at) - 2) * 2 - dangers(g, i).length + HEX.dist(i, walker.at) * 0.5 : null);
+        if (away) move(g, gun.x, away.x);
+      }
+    }
     for (const u of own) {
+      if (g.done.has(u.id)) continue;
       const d = HEX.dist(u.at, target.at), f = def(u).flies ? field(g, target.at, FLY) : ground;
       if (!g.storming) {
         if (g.fire[u.at]) retreat(g, u);
@@ -605,6 +646,7 @@
   function scouts(g) {
     const list = g.units.filter(u => isScout(u) && !g.done.has(u.id));
     for (const u of list) {
+      if (g.done.has(u.id)) continue;
       if (u.auto) { finish(g, u, -1); continue; }
       // `automate` stops by itself when there is nothing left to find. Now and then something new comes into reach.
       const goal = g.R.exploreTarget(g.state, u, { vis: g.vis, taken: new Set() });
@@ -686,6 +728,8 @@
       value[i] = Math.max(0, yieldWorth(g, y) - 0.9 + (r ? 1.6 : 0) + (t.t === 'grass' || t.t === 'plains' ? 0.5 : 0) + (t.f === 'hills' ? 0.4 : 0));
     }
     const out = [], settler = { owner: g.p, type: 'settler', at: 0 };
+    // The land between the two of us goes to who comes first; what lies behind us can wait.
+    const front = g.home && g.turn < 90 ? g.coach.front : 0, gate = front ? (g.foeCities.find(c => c.capital) || { at: HEX.mirror(g.home.at) }).at : 0, span = front ? Math.max(1, HEX.dist(g.home.at, gate)) : 1;
     for (let i = 0; i < HEX.N; i++) {
       if (!known[i] || D.TERRAIN[tiles[i].t].impassable || all.some(c => HEX.dist(c.at, i) < D.CITY.minDistance) || !R.canFound(state, settler, i).ok) continue;
       const near = HEX.within(i, 2).map(j => value[j]).sort((a, b) => b - a), wide = HEX.within(i, 3).filter(j => HEX.dist(i, j) === 3).map(j => value[j]).sort((a, b) => b - a);
@@ -693,7 +737,8 @@
       if (HEX.neighbors(i).some(j => D.TERRAIN[tiles[j].t].sea)) v += 2;
       const d = cityDist(g, i), e = g.foeCities.length ? Math.min(...g.foeCities.map(c => HEX.dist(c.at, i))) : 99;
       if (d > 6 && d < FAR) v -= (d - 6) * 1.1;
-      if (e < 7) v -= (7 - e) * 2;
+      if (front) v += front * clamp((HEX.dist(g.home.at, i) - HEX.dist(gate, i) + span) / span, 0, 1) - Math.max(0, 5 - e) * 1.5;
+      else if (e < 7) v -= (7 - e) * 2;
       if (v >= 11) out.push({ at: i, v });
     }
     return g.siteList = out;
@@ -870,7 +915,7 @@
         else v += 15 + Math.min(26, Math.max(0, more)) * (army + (g.foeAir > g.myAir ? 6 + n * 1.5 : 0)) * AIR.tech;      // nothing on the ground can strike back at them
         if (g.foeAir && U.aa) v += Math.min(30, Math.max(0, U.aa - topAA)) * n * 0.7;
       }
-      for (const w of Object.values(D.WONDERS)) if (w.tech === id) v += w.cost * 0.12 * g.style.vision * g.level.vision;
+      for (const w of Object.values(D.WONDERS)) if (w.tech === id) v += w.cost * 0.12 * g.coach.plans * g.style.vision * g.level.vision;
       if (land[id]) v += sum(land[id].sort((a, b) => b - a).slice(0, n * 3), x => x) * H * 0.55;
       if (T.era > g.era) v += 30;
       v += cost.get(id) * 0.05;
@@ -918,7 +963,8 @@
         const P = D.POLICIES[id], T = D.POLICY_TREES[P.tree], left = T.items.filter(x => !have.includes(x) && x !== id).length;
         let v = (empireWorth(g, { policies: have.concat(id) }) - base + extras(g, P.empire)) * g.H + gifts(g, P.once);
         const bonus = (empireWorth(g, { policies: have, trees: me.trees.concat(P.tree) }) - base + extras(g, T.empire)) * g.H + gifts(g, T.once);
-        return v + bonus / (1 + left * 1.5);
+        const taste = P.tree === 'honour' && !g.lost && g.ambition < 0.4 ? g.coach.honour : P.tree === 'statecraft' ? g.coach.statecraft : 1;
+        return (v + bonus / (1 + left * g.coach.tree)) * taste;
       };
       const all = [];
       for (const t of trees) for (const x of t.items) if (!x.have && t.open) all.push(x);
@@ -969,6 +1015,7 @@
     const soldiers = count.siege + count.gun + count.horse + count.foot;
     const seen = g.foeMil.filter(e => e.owner === g.foe && cityDist(g, e.at) <= 8).length;
     let want = (1.5 + n * 0.6 + g.era * 0.35) * g.style.army * g.level.army;
+    if (!seen && g.ambition < 0.4 && !g.race.alarm) want *= g.coach.army;
     want = Math.max(want, seen * 1.1 + 1);
     if (campsNear(g).length && g.turn < 90) want += 1;
     // For a war: enough to take the target, and some more.
@@ -978,6 +1025,12 @@
       arming = g.ratio < nerve;
       want = Math.max(want, soldiers < 7 + n + g.era ? (g.ratio < nerve ? soldiers + 1 + Math.ceil(n / 3) : soldiers) : 0, 5 + n * 0.5);
     }
+    // A city-state of theirs has no soldiers: a small band and something to break the walls will do.
+    const errand = g.coach.vassal > 0 && g.target && g.target.minor && g.ambition < 0.4;
+    if (errand) want = Math.max(want, g.coach.vassal + g.guards.size);
+    // Somebody has to walk in, and who guards a city does not come along.
+    const walkIn = !errand ? 9 : g.army.filter(u => !isShooter(u) && !g.guards.has(u.id)).length + g.cities.filter(c => c.queue[0] && D.UNITS[c.queue[0]] && D.UNITS[c.queue[0]].domain === 'land' && !D.UNITS[c.queue[0]].rng && !['civilian', 'recon'].includes(D.UNITS[c.queue[0]].cls)).length;
+    if (walkIn < 2) want = Math.max(want, soldiers + 1);
     const airWar = g.airMind && g.myAir > 0 && g.ambition >= 0.4;
     if (airWar) want = Math.max(want, TROOPS.base + count.air * TROOPS.perPlane);
     if (g.prize || g.lost) want += 3;
@@ -990,13 +1043,13 @@
     const planesWanted = g.era < 5 ? 0 : !g.airMind ? Math.round((g.ambition >= 0.4 ? 4 : 1) * g.style.army)
       : Math.round(((g.ambition >= 0.4 ? Math.min(AIR.most, 4 + n) : AIR.peace) + (g.foeAir ? n * 0.5 : 0)) * g.style.army);
     const fighters = g.planes.filter(u => def(u).aa).length, flak = g.army.filter(u => def(u).aa).length;
-    g.needs = { count, soldiers, short: want - soldiers, most, arming, ships: ships - count.sea, planes: planesWanted - count.air, fighters, flak, takers, airWar };
+    g.needs = { count, soldiers, short: want - soldiers, most, arming, ships: ships - count.sea, planes: planesWanted - count.air, fighters, flak, takers, airWar, walkIn };
   }
 
   // Which of the units this city can make suits us best.
   function unitPick(g, options) {
     const { count, soldiers, short, ships, planes: sky, arming } = g.needs, out = new Map();
-    const horses = g.foeMil.some(e => def(e).cls === 'mounted'), besiege = g.target && g.ambition >= 0.4;
+    const horses = g.foeMil.some(e => def(e).cls === 'mounted'), besiege = g.target && (g.ambition >= 0.4 || g.coach.vassal > 0 && g.target.minor);
     const list = options.filter(x => x.kind === 'unit' && x.ok && !['civilian', 'recon'].includes(D.UNITS[x.id].cls));
     const pick = (dom, f) => best(list.filter(x => D.UNITS[x.id].domain === dom), f);
     const land = pick('land', x => {
@@ -1009,6 +1062,7 @@
       if (role === 'horse' && g.race.alarm && count.horse < SPACE.raid) v += 14 * g.race.alarm;
       if (U.flies && (g.needs.airWar || g.race.alarm)) v += SPACE.heli;
       if (g.needs.airWar) v += U.rng ? (role === 'siege' ? -14 : 0) : g.needs.takers < TROOPS.takers ? 20 : 4;
+      if (g.needs.walkIn < 2) v += U.rng ? -20 : 12;
       if (U.cls === 'antimounted') v += horses ? 8 : -3;
       if (U.aa && g.foeAir && g.needs.flak < g.cities.length * 0.7) v += 16;
       return v;
@@ -1028,7 +1082,9 @@
       const b = D.BUILDINGS[id], danger = g.threat.get(c.id).near.length, exposed = g.foeCities.some(e => HEX.dist(e.at, c.at) <= 9);
       let v = (cityWorth(g, R.cityYields(state, Object.assign({}, c, { buildings: c.buildings.concat(id) }))) - y0 + extras(g, { growth: b.growth && b.growth / g.cities.length, unitRank: b.unitRank && b.unitRank * (c.capital ? 1 : 0.4) })
         + (b.prodPct ? sum(Object.keys(b.prodPct), k => b.prodPct[k]) / 100 * g.yields.get(c.id).total.p * 0.25 * (0.4 + g.ambition) : 0)) * g.H + 6;
-      if (b.def) v += danger ? b.cost * 5 : exposed ? b.cost * 1.5 : c.capital ? b.cost * 0.9 : b.cost * 0.45;
+      const foes = g.coach.walls ? g.foeMil.filter(e => e.owner === g.foe && HEX.dist(e.at, c.at) <= 9) : [], besieged = g.coach.walls ? foes.length >= 2 && foes.some(e => HEX.dist(e.at, c.at) <= 5) || foes.length >= 3 : danger;
+      if (b.def && g.turn < g.coach.walls && !besieged) return 0;      // they only help when somebody comes, and barbarians never take a city
+      if (b.def) v += besieged ? b.cost * 5 : exposed ? b.cost * 1.5 : c.capital ? b.cost * 0.9 : b.cost * 0.45;
       if (b.aa) v += g.foes.some(isAir) || g.foeAir ? 150 : 0;
       if (b.heal) v += 15;
       return v;
@@ -1054,7 +1110,7 @@
       return v + 15;
     }
     const w = D.WONDERS[id], mine = { wonders: g.me.wonders.concat(id) };
-    return (empireWorth(g, mine, Object.assign({}, c, { wonders: c.wonders.concat(id) })) - nowWorth(g) + extras(g, w.empire)) * g.H + gifts(g, w.once) + 20;
+    return (empireWorth(g, mine, Object.assign({}, c, { wonders: c.wonders.concat(id) })) - nowWorth(g) + extras(g, w.empire)) * Math.max(g.H, g.coach.lasting * (g.coach.end - g.turn)) + gifts(g, w.once) + 20;      // a wonder pays until the last turn
   }
 
   // The city that builds the rockets: where the spaceport is, else the strongest one that can get one.
@@ -1107,6 +1163,7 @@
           // In the end it will be a city like the others.
           v = (Math.max(8 + seats.s * 0.35, nowWorth(g) / cities.length * 0.5) - nowWorth(g) * (B[n] - B[n1]) / (130 + B[n])) * g.H * 1.3;
         } else if (x.id === 'builder') {
+          if (g.turn < g.coach.builder) continue;
           v = sum(jobsLeft.slice(0, 3 + (g.effects.charges || 0)), j => j) * g.H * 0.75;
         } else if (x.kind === 'unit') {
           if (D.UNITS[x.id].cls === 'recon') {
@@ -1134,6 +1191,7 @@
           if (c === star && x.kind !== 'wonder') g.w = Object.assign({}, w, { p: w.p * (level.star || 1.7) });
           v = tryItem(g, c, x.id, x.kind);
           g.w = w;
+          if (x.id === 'gardens' && c.capital && g.turn < g.coach.gardensTill && cities.length + walkers > 1) v *= g.coach.gardens;      // early food grows into everything else
           if (x.kind === 'wonder') v *= level.vision * g.style.vision * (rest / rate > 15 ? 0.75 : 1) * (rate >= top * 0.6 ? 1 : 0.7);
         }
         // The longer it takes, the later it pays.
@@ -1195,7 +1253,7 @@
     all.sort((a, b) => b.urgent - a.urgent || b.s - a.s || a.c.id - b.c.id);
     // The more of it lies around, the less it has to bring.
     const bargain = g.level.bargain * clamp(1.3 - g.gold / (300 + g.turn * 8), 0.1, 1);
-    const done = new Set(), keep = g.level.thrift + Math.max(0, -g.net) * 6 + (g.ambition >= 0.4 ? 30 : 0);
+    const done = new Set(), keep = g.coach.bank * (1 + g.turn / 30) + g.level.thrift + Math.max(0, -g.net) * 6 + (g.ambition >= 0.4 ? 30 : 0);
     let bought = 0;
     for (const { c, z, urgent, s } of all) {
       const id = z.x.id, U = D.UNITS[id];
