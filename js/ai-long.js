@@ -14,7 +14,7 @@
   // policies for later. from: no attack on the other player before this turn. coach: plays by what a strong human taught it.
   const LEVELS = {
     easy:   { noise: 1,    army: 0.6, nerve: 2.2, slip: 0.4, bargain: 4,   thrift: 300, whim: 0.55, vision: 0.5, lazy: 0.85, from: 90, cities: 0.6, upgrades: false },
-    normal: { noise: 0.4,  army: 0.9, nerve: 1.5, slip: 0.1, bargain: 1,   thrift: 60,  whim: 0.12, vision: 0.9, lazy: 0.5, from: 40, cities: 0.8, upgrades: true },
+    normal: { noise: 0.49, army: 0.8, nerve: 1.85, slip: 0.25, bargain: 2.5, thrift: 180, whim: 0.3, vision: 0.7, lazy: 0.7, from: 65, cities: 0.7, upgrades: true },
     hard:   { noise: 0,    army: 1,   nerve: 1.2, slip: 0,   bargain: 0.6, thrift: 10,  whim: 0,   vision: 1,   lazy: 0,   from: 25, cities: 1, upgrades: true, rush: 100 },
     extreme: { noise: 0,   army: 1,   nerve: 1.2, slip: 0,   bargain: 0.6, thrift: 10,  whim: 0,   vision: 1,   lazy: 0,   from: 25, cities: 1, upgrades: true, rush: 100, coach: true },
   };
