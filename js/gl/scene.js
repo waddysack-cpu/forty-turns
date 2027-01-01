@@ -238,6 +238,7 @@
     }
     function event(e, at, ms) {
       const film = ctx.anim, s = film && film.state; if (!film) return; const who = id => film.folk.get(id), D = FT.DATA, c = e.city != null && s.cities[e.city], here = at && [at.x, rise(at.x, at.z), at.z], color = p => p == null ? '#fff6df' : ctx.colors[p].accent || '#fff6df', icon = (id, t = 1000) => ctx.pop({ k: 'icon', id, x: here[0], y: here[1], z: here[2], ms: t }), ring = (k, delay = 0) => emit('ring', here[0], here[1], here[2], { color: k, delay, size: 3 });
+      if (!here && e.k !== 'shot' && e.k !== 'clash') return;
       if (e.k === 'melee') { const a = who(e.a), b = e.b != null && !c && who(e.b); if (a) blow(a, here, ms, 0.42); if (b && e.dmgA) { const i = U.info(b.u.type); if (i && i.attack !== 'melee') { const yaw = atan2(a.x - b.x, a.z - b.z), m = mouth(b, yaw); emit('muzzle', m[0], m[1], m[2], { yaw, attack: i.attack, delay: ms * 0.4, size: 1 }); } } if (cityAt.has(e.at)) emit('hit', here[0], here[1] + 0.2, here[2], { attack: 'shell', delay: ms * 0.44, size: 3 }); }
       else if (e.k === 'clash') { const a = who(e.a), b = who(e.b); if (a && b) { blow(a, [b.x, rise(b.x, b.z), b.z], ms, 0.42); blow(b, [a.x, rise(a.x, a.z), a.z], ms, 0.45); } }
       else if (e.k === 'shot') {

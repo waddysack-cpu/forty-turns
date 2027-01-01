@@ -179,7 +179,7 @@ void main() { vec3 c = film(texture(uScene, vUv).rgb * .95); vec2 q = vUv - .5; 
         else if (e.k === 'improve' || e.k === 'pillage' || e.k === 'district' || e.k === 'camp') { const t = state.tiles[e.at], n = nextState.tiles[e.at]; if (e.k === 'improve') t.imp = e.imp; else if (e.k === 'pillage') t.imp = null; else if (e.k === 'camp') t.camp = e.p == null; else { t.d = e.id; t.imp = null; t.f = n.f; t.owner = n.owner; } film.changed = true; }
         else if (e.k === 'wonder' || e.k === 'built') { const c = state.cities[e.city], n = nextState.cities[e.city]; if (c && n && c.owner === n.owner) { c.buildings = n.buildings.slice(); if (n.wonders) c.wonders = n.wonders.slice(); else if (e.k === 'wonder') state.players[e.p].wonders = nextState.players[e.p].wonders.slice(); film.changed = true; } }
         else if (e.k === 'grow') { const c = state.cities[e.city]; if (c) { c.pop = e.pop; film.changed = true; } }
-        if (ok) say(e, tile != null ? at(tile) : null, cur.dur);
+        if (ok) say(e, tile != null ? at(tile) : m ? { x: m.x, z: m.z } : null, cur.dur); // a unit that is disbanded: where it stands
       }
       return true;
     }
