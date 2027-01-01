@@ -39,6 +39,7 @@
   const isShooter = u => !!def(u).rng;
   const isScout = u => def(u).cls === 'recon';
   const isArmy = u => !isCivil(u) && !isAir(u) && !isShip(u) && !isScout(u);
+  const AIR = { tech: 0.55, war: 1.2, full: 5, peace: 12, most: 18, build: 8, first: 4, fields: 0.8, field: 1500 };   // how much the air counts: research, will to fight with `full` aircraft, how many in peace and at most, how gladly they are built, from which era on it goes straight for them, which part of the cities gets an airfield and what one is worth
   const punchOf = U => Math.max(U.rstr || 0, U.str + (U.att || 0));
   const punch = u => punchOf(def(u));
 
@@ -108,7 +109,20 @@
     g.army = g.units.filter(isArmy);
     g.ref = Math.max(20, bestStrength(g, me.techs));                       // what a good unit of ours can do
     g.foeRef = Math.max(20, bestStrength(g, state.players[foe].techs));    // and one of theirs; their techs show in our prices
+    // The air: how strong the aircraft are that both sides know how to build. A beginner never thinks of it.
+    g.airMind = g.level.noise < 0.5;
+    g.myAir = bestAir(me.techs); g.foeAir = g.airMind ? bestAir(state.players[foe].techs) : 0;
+    g.planes = g.units.filter(isAir);
     return g;
+  }
+  function bestAir(techs) {
+    let top = 0;
+    for (const U of Object.values(D.UNITS)) if (U.domain === 'air' && techs.includes(U.tech)) top = Math.max(top, punchOf(U));
+    return top;
+  }
+  // Does something of ours shoot at aircraft that come to this city? `but` = a unit that is about to leave.
+  function covered(g, c, but) {
+    return c.buildings.some(b => D.BUILDINGS[b].aa) || g.units.some(u => u !== but && def(u).aa && !u.emb && HEX.dist(u.at, c.at) <= D.AIR.aaRange);
   }
   function bestStrength(g, techs) {
     let top = 0;
@@ -349,6 +363,7 @@
     if (edge >= 10) v += 0.4;
     if (edge <= -10) v -= 0.5;
     if (ahead > 1.35) v += 0.25;
+    if (g.airMind && g.myAir > g.foeAir) v += AIR.war * Math.min(1, g.planes.length / AIR.full);      // the sky is ours: now or never
     if (g.army.length > 8 + g.cities.length * 1.5 && edge >= 0) v += 0.4;      // they might as well do something
     // Who already stands at their gates does not turn round because of a detail.
     const out = g.army.filter(u => !ownLand(g, u.at) && g.foeCities.some(c => HEX.dist(c.at, u.at) <= 9)).length;
@@ -392,10 +407,11 @@
     g.middle = way.length ? way[way.length >> 1] : 60;
     const nerve = level.nerve * (g.ambition >= 1 ? 0.85 : 1) * (target === g.lost ? 0.75 : 1);
     const near = force.filter(u => isShip(u) ? HEX.dist(u.at, target.at) <= 7 : f[u.at] <= 11);
-    g.ratio = assault(g, target, force);
+    const wing = g.airMind ? g.planes.filter(u => u.hp >= 65 && HEX.dist(u.at, target.at) <= def(u).rng + def(u).mv) : [], over = wing.filter(u => HEX.dist(u.at, target.at) <= def(u).rng);
+    g.ratio = assault(g, target, force.concat(wing));
     // Units at the gates need less to go on than units at home need to set out: no dithering.
     g.marching = g.ratio >= (g.middle <= 12 ? nerve * 0.6 : nerve);
-    const engaged = near.some(u => !isShip(u) && f[u.at] <= 4), ready = near.length ? assault(g, target, near) : 0;
+    const engaged = near.some(u => !isShip(u) && f[u.at] <= 4), ready = near.length ? assault(g, target, near.concat(over)) : 0;
     g.storming = g.marching && ready >= nerve * (engaged ? 0.5 : 0.85) && (near.length * 2 >= force.length || ready >= nerve * 1.4);
   }
 
@@ -415,7 +431,7 @@
     for (const c of wanted) {
       const f = field(g, c.at, LAND);
       const b = best(g.army, u => g.guards.has(u.id) || f[u.at] > 14 ? null
-        : -f[u.at] * 3 + (u.at === c.at ? 6 : 0) + (isShooter(u) ? 3 : 0) - (def(u).cls === 'mounted' || def(u).cls === 'siege' ? 4 : 0) - punch(u) * 0.05);
+        : -f[u.at] * 3 + (u.at === c.at ? 6 : 0) + (isShooter(u) ? 3 : 0) - (def(u).cls === 'mounted' || def(u).cls === 'siege' ? 4 : 0) + (g.foeAir && def(u).aa ? 6 : 0) - punch(u) * 0.05);
       if (b) g.guards.set(b.x.id, c);
     }
   }
@@ -599,9 +615,17 @@
 
   // Planes live in the base nearest to the work, and hit what they can see from there (see fight).
   function planes(g) {
+    const watch = new Set(), front = c => g.foeCities.length ? Math.min(...g.foeCities.map(e => HEX.dist(e.at, c.at))) : 99;
     for (const u of g.units.filter(x => isAir(x) && !g.done.has(x.id))) {
       const goal = g.target && g.marching ? g.target.at : g.foeMil.length ? best(g.foeMil, e => -cityDist(g, e.at)).x.at : g.target ? g.target.at : null;
       g.done.add(u.id);
+      // A fighter keeps watch over a city near the front that nothing else covers.
+      if (g.foeAir && def(u).aa && !watch.has(u.at)) {
+        const here = g.cities.find(c => c.at === u.at);
+        if (here && !covered(g, here, u) && front(here) <= 14) { watch.add(u.at); continue; }
+        const bases = new Set(reach(g, u)), c = best(g.cities, x => bases.has(x.at) && !watch.has(x.at) && front(x) <= 14 && !covered(g, x, u) ? -front(x) : null);
+        if (c) { watch.add(c.x.at); g.orders.units[u.id] = { t: 'move', dest: c.x.at }; continue; }
+      }
       if (goal === null || HEX.dist(u.at, goal) <= def(u).rng || u.hp < 65) continue;
       const b = best(reach(g, u), i => HEX.dist(i, goal) < HEX.dist(u.at, goal) ? -HEX.dist(i, goal) : null);
       if (b) g.orders.units[u.id] = { t: 'move', dest: b.x };
@@ -769,6 +793,8 @@
     const army = (0.6 + g.ambition + (g.foeRef > g.ref + 6 ? 0.8 : 0)) * (4 + g.army.length);
     const tops = {};
     for (const id of Object.keys(D.UNITS)) { const U = D.UNITS[id]; if (!U.tech || me.techs.includes(U.tech)) tops[U.domain] = Math.max(tops[U.domain] || 0, punchOf(U)); }
+    const topAA = Math.max(0, ...Object.values(D.UNITS).filter(U => U.aa && me.techs.includes(U.tech)).map(U => U.aa));
+    const wings = new Set(g.airMind ? Object.values(D.UNITS).filter(U => U.domain === 'air').map(U => U.tech) : []);   // not even the way to Mars puts these off
     const base = nowWorth(g), land = {};
     for (const c of g.cities) for (const i of HEX.within(c.at, D.CITY.workRadius)) {
       const t = g.tiles[i];
@@ -802,7 +828,9 @@
         const more = punchOf(U) - (tops[U.domain] || 0);
         if (U.domain === 'land') v += Math.max(0, more) * army * 0.55 + (U.cls === 'siege' ? g.ambition * 40 : 0) + 4;
         else if (U.domain === 'sea') v += 5 + (g.cities.some(c => R.isCoastal(state, c)) ? Math.min(20, more) * 0.8 : 0);
-        else v += 25 * (0.3 + g.ambition);
+        else if (!g.airMind) v += 25 * (0.3 + g.ambition);
+        else v += 15 + Math.min(26, Math.max(0, more)) * (army + (g.foeAir > g.myAir ? 6 + n * 1.5 : 0)) * AIR.tech;      // nothing on the ground can strike back at them
+        if (g.foeAir && U.aa) v += Math.min(30, Math.max(0, U.aa - topAA)) * n * 0.7;
       }
       for (const w of Object.values(D.WONDERS)) if (w.tech === id) v += w.cost * 0.12 * g.style.vision * g.level.vision;
       if (land[id]) v += sum(land[id].sort((a, b) => b - a).slice(0, n * 3), x => x) * H * 0.55;
@@ -822,12 +850,14 @@
     const space = path.length && left / science < (level.rush || 60) * (g.style.war >= 1 && g.ambition > 0.5 ? 0.5 : 1);
     const list = [], want = id => { for (const t of R.techPath(state, p, id)) if (!list.includes(t)) list.push(t); };
     if (cur && (me.progress[cur] || 0) > cost.get(cur) * 0.4) want(cur);
+    // First in the air: what wins wars, and nobody can answer it in time. `first` = from which era on.
+    if (g.airMind && g.era >= AIR.first) for (const id of ['flight', 'advflight']) if (!me.techs.includes(id)) want(id);
     const ratio = id => {
       const way = R.techPath(state, p, id).filter(t => !list.includes(t));
       if (!way.length) return null;
       const c = sum(way, t => cost.get(t));
       // The further away, the longer one waits for it.
-      return (sum(way, t => worth.get(t) * (space && !path.includes(t) ? 0.35 : 1)) + (space ? sum(way, t => path.includes(t) ? cost.get(t) * 1.5 : 0) : 0)) / c / (1 + c / science / 40);
+      return (sum(way, t => worth.get(t) * (space && !path.includes(t) && !wings.has(t) ? 0.35 : 1)) + (space ? sum(way, t => path.includes(t) ? cost.get(t) * 1.5 : 0) : 0)) / c / (1 + c / science / 40);
     };
     while (list.length < 5) {
       const b = best(open, ratio);
@@ -917,8 +947,10 @@
     const coast = g.cities.filter(c => g.R.isCoastal(g.state, c)).length, foeShips = g.foeMil.filter(isShip).length;
     const landing = g.target && !g.target.guessed && g.ambition >= 0.4 && HEX.within(g.target.at, 2).some(i => costs(g, SEA)[i]);
     const ships = coast ? Math.min(6, (g.turn > 40 ? 1 : 0) + (coast > 2 ? 1 : 0) + foeShips + (landing ? 2 : 0)) : 0;
-    const planesWanted = g.era >= 5 ? Math.round((g.ambition >= 0.4 ? 4 : 1) * g.style.army) : 0;
-    g.needs = { count, soldiers, short: want - soldiers, most, arming, ships: ships - count.sea, planes: planesWanted - count.air };
+    const planesWanted = g.era < 5 ? 0 : !g.airMind ? Math.round((g.ambition >= 0.4 ? 4 : 1) * g.style.army)
+      : Math.round(((g.ambition >= 0.4 ? Math.min(AIR.most, 4 + n) : AIR.peace) + (g.foeAir ? n * 0.5 : 0)) * g.style.army);
+    const fighters = g.planes.filter(u => def(u).aa).length, flak = g.army.filter(u => def(u).aa).length;
+    g.needs = { count, soldiers, short: want - soldiers, most, arming, ships: ships - count.sea, planes: planesWanted - count.air, fighters, flak };
   }
 
   // Which of the units this city can make suits us best.
@@ -935,13 +967,14 @@
       if (role === 'foot') v += count.foot < soldiers * 0.35 ? 9 : 0;
       if (role === 'horse') v += count.horse < soldiers * 0.25 ? 2 : -6;
       if (U.cls === 'antimounted') v += horses ? 8 : -3;
+      if (U.aa && g.foeAir && g.needs.flak < g.cities.length * 0.7) v += 16;
       return v;
     });
     if (land && soldiers < g.needs.most * 1.4) out.set(land.x.id, short > 0 ? (arming || g.ambition > 1 ? 4.5 : 1.8 + Math.min(2.5, short * 0.6)) : 0.05);
     const ship = pick('sea', x => punchOf(D.UNITS[x.id]) + (D.UNITS[x.id].rng ? 4 : 0) - x.cost * 0.05);
     if (ship) out.set(ship.x.id, ships > 0 ? 1.3 + ships * 0.3 : 0.02);
-    const plane = pick('air', x => punchOf(D.UNITS[x.id]) + (D.UNITS[x.id].cls === 'air' && D.UNITS[x.id].vsCity > 0 && besiege ? 12 : 0) - x.cost * 0.05);
-    if (plane) out.set(plane.x.id, sky > 0 ? 1.6 + g.ambition : 0.02);
+    const plane = pick('air', x => punchOf(D.UNITS[x.id]) + (D.UNITS[x.id].cls === 'air' && D.UNITS[x.id].vsCity > 0 && besiege ? 12 : 0) + (g.foeAir && D.UNITS[x.id].aa && g.needs.fighters < g.cities.length * 0.5 ? 18 : 0) - x.cost * 0.05);
+    if (plane) out.set(plane.x.id, sky > 0 ? (1.6 + g.ambition + (g.airMind ? Math.min(1.5, sky * 0.25) : 0)) * (g.airMind ? AIR.build : 1) : 0.02);
     return out;
   }
 
@@ -953,7 +986,7 @@
       let v = (cityWorth(g, R.cityYields(state, Object.assign({}, c, { buildings: c.buildings.concat(id) }))) - y0 + extras(g, { growth: b.growth && b.growth / g.cities.length, unitRank: b.unitRank && b.unitRank * (c.capital ? 1 : 0.4) })
         + (b.prodPct ? sum(Object.keys(b.prodPct), k => b.prodPct[k]) / 100 * g.yields.get(c.id).total.p * 0.25 * (0.4 + g.ambition) : 0)) * g.H + 6;
       if (b.def) v += danger ? b.cost * 5 : exposed ? b.cost * 1.5 : c.capital ? b.cost * 0.9 : b.cost * 0.45;
-      if (b.aa) v += g.foes.some(isAir) ? 150 : 0;
+      if (b.aa) v += g.foes.some(isAir) || g.foeAir ? 150 : 0;
       if (b.heal) v += 15;
       return v;
     }
@@ -972,7 +1005,9 @@
         if (b === open[open.length - 1]) v += Math.max(0, more) * 0.45;
       }
       if (D.DISTRICTS[id].strike) v += 25 + 60 * Math.min(1, g.ambition) + (g.threat.get(c.id).near.length ? 80 : 0) + (g.foeCities.some(e => HEX.dist(e.at, c.at) <= 9) ? 60 : 0) + (g.cities.some(x => x.districts.encampment !== undefined) ? -50 : 0);
-      if (D.DISTRICTS[id].air) v += g.cities.some(x => x.districts.airfield !== undefined) ? -40 : 60 + 200 * g.ambition;
+      // A city without one can't build aircraft, so one for all of them is not enough. The good workshops first.
+      if (D.DISTRICTS[id].air && g.airMind) v += sum(g.cities, x => x.districts[id] !== undefined || x.queue.includes(id) && x !== c ? 1 : 0) < Math.ceil(g.cities.length * AIR.fields) ? AIR.field * (0.5 + g.yields.get(c.id).total.p / Math.max(1, g.income.p / g.cities.length)) : -40;
+      else if (D.DISTRICTS[id].air) v += g.cities.some(x => x.districts.airfield !== undefined) ? -40 : 60 + 200 * g.ambition;
       return v + 15;
     }
     const w = D.WONDERS[id], mine = { wonders: g.me.wonders.concat(id) };
