@@ -1,10 +1,11 @@
 // Read-only rules queries. Nothing in here changes the state it is given.
+// Everything both modes share, and the short game. What the long game does in another way is in rules-long.js.
 (function (root) {
   'use strict';
   const FT = root.FT = root.FT || {};
-  const D = FT.DATA, HEX = FT.hex, N = HEX.N;
-  const YIELDS = ['f', 'p', 'g', 's'];
-  const zero = () => ({ f: 0, p: 0, g: 0, s: 0 });
+  const D = FT.DATA, HEX = FT.hex;
+  let N, YIELDS, zero;            // of the live mode, see refresh() at the bottom
+  let M;                          // the functions of the live mode that are not the same in both
   const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const addTo = (sum, y, times) => {
     if (y) for (const k of YIELDS) if (y[k]) sum[k] += y[k] * times;
@@ -20,13 +21,25 @@
     for (const id of Object.keys(all)) if (all[id].owner === p) out.push(all[id]);
     return out.sort((a, b) => a.id - b.id);
   }
+  // 2 = everything neutral (long game only).
+  const playerOf = (state, p) => p === 2 ? state.wild : state.players[p];
   const unitsOf = (state, p) => ofOwner(state.units, p);
   const citiesOf = (state, p) => ofOwner(state.cities, p);
-  function unitAt(state, i) {
-    for (const id in state.units) if (state.units[id].at === i) return state.units[id];
+  const isAir = unit => D.UNITS[unit.type].domain === 'air';
+  // Who stands on the tile. Aircraft share their base with others and never stand in the way.
+  function groundAt(state, i) {
+    for (const id in state.units) if (state.units[id].at === i && !isAir(state.units[id])) return state.units[id];
     return null;
   }
+  const airAt = (state, i) => Object.values(state.units).filter(u => u.at === i && isAir(u));
+  // The same, and the first aircraft if nobody else is there.
+  const unitAt = (state, i) => groundAt(state, i) || airAt(state, i)[0] || null;
   function cityAt(state, i) {
+    // A city always owns the tile it stands on. The big map asks this too often to go through all cities.
+    if (M !== SHORT) {
+      const c = state.cities[state.tiles[i].owner];
+      return c && c.at === i ? c : null;
+    }
     for (const id in state.cities) if (state.cities[id].at === i) return state.cities[id];
     return null;
   }
@@ -34,11 +47,11 @@
     const c = state.tiles[i].owner;
     return c !== null && state.cities[c] ? state.cities[c].owner : null;
   }
-  const civOf = (state, p) => D.CIVS[state.players[p].civ];
-  const knows = (state, p, tech) => !tech || state.players[p].techs.includes(tech);
+  const civOf = (state, p) => D.CIVS[playerOf(state, p).civ] || {};
+  const knows = (state, p, tech) => !tech || playerOf(state, p).techs.includes(tech);
   const clsOf = unit => D.UNITS[unit.type].cls;
   const isMilitary = unit => clsOf(unit) !== 'civilian';
-  const isRanged = unit => clsOf(unit) === 'ranged' || clsOf(unit) === 'siege';
+  const isRanged = unit => !!D.UNITS[unit.type].rng;
   // Until a player has a city, nobody can touch their settler: losing it would end the match on the spot.
   const shielded = (state, unit) => unit.type === 'settler' && !citiesOf(state, unit.owner).length;
   const canMelee = unit => isMilitary(unit) && !isRanged(unit) && clsOf(unit) !== 'recon';
@@ -58,7 +71,7 @@
     for (let i = 0; i < N; i++) if (!out[i] && ownerAt(state, i) === p) out[i] = 1;
     return out;
   }
-  const exploredBy = (state, p, i) => !!state.players[p].explored[i];
+  const exploredBy = (state, p, i) => p === 2 || !!state.players[p].explored[i];
 
   // ---------- Movement ----------
 
@@ -79,22 +92,50 @@
     }
     return m;
   }
-  const movesOf = (state, unit) => movesFrom(state, unit, unit.at);
+  const movesOf = (state, unit) => M.movesFrom(state, unit, unit.at);
+  // How a unit moves: cost of a tile, full moves of a turn that starts there, and (long game) which steps are
+  // from land to sea or back. Made once per question, so that it need not look at technologies for every tile.
+  const walker = (state, unit) => ({
+    cost: i => moveCost(state, unit, i), full: i => movesFrom(state, unit, i), shore: null, canStrike: () => true,
+  });
+  // Moves left after a step, -1 = not possible. fresh = nothing used up this turn, then one step always works.
+  function stepLeft(cost, shore, from, to, left, fresh) {
+    const c = cost(to);
+    if (c === Infinity) return -1;
+    if (shore && shore(from, to)) return left >= 1 || fresh ? 0 : -1;
+    return left >= c || fresh ? Math.max(0, left - c) : -1;
+  }
+  function stepFrom(state, unit, from, to, left, fresh) {
+    const w = M.walker(state, unit);
+    return stepLeft(w.cost, w.shore, from, to, left, fresh);
+  }
 
-  // What the owner of a unit knows about the board: step costs, own units, enemies in the way (2 = shielded).
+  // What the owner of a unit knows about the board: step costs, own units (2 = asleep or dug in, it will still be there
+  // next turn), enemies in the way (2 = shielded).
   function knownBoard(state, unit, vis) {
-    const p = unit.owner, explored = state.players[p].explored;
-    vis = vis || visible(state, p);
+    const p = unit.owner, explored = p === 2 ? null : state.players[p].explored, w = M.walker(state, unit);
+    vis = vis || M.visible(state, p);
+    const known = i => vis[i] || !explored || explored[i];
     const own = new Uint8Array(N), enemy = new Uint8Array(N);
     for (const id in state.units) {
       const u = state.units[id];
-      if (u.owner !== p) { if (vis[u.at]) enemy[u.at] = shielded(state, u) ? 2 : 1; } else if (u.id !== unit.id) own[u.at] = 1;
+      if (isAir(u)) continue;
+      if (u.owner !== p) { if (vis[u.at]) enemy[u.at] = shielded(state, u) ? 2 : 1; } else if (u.id !== unit.id) own[u.at] = u.sleep || u.fort > 0 ? 2 : 1;
     }
     for (const id in state.cities) {
       const c = state.cities[id];
-      if (c.owner !== p && (vis[c.at] || explored[c.at])) enemy[c.at] = 1;
+      if (c.owner !== p && known(c.at)) enemy[c.at] = 1;
     }
-    return { vis, own, enemy, cost: i => explored[i] || vis[i] ? moveCost(state, unit, i) : 1 };
+    const costs = new Int16Array(N);   // 0 = not asked yet, -1 = no way
+    const cost = i => {
+      if (!costs[i]) {
+        const c = known(i) ? w.cost(i) : 1;
+        costs[i] = c === Infinity ? -1 : c;
+      }
+      return costs[i] < 0 ? Infinity : costs[i];
+    };
+    const shore = w.shore && ((from, to) => known(from) && known(to) && w.shore(from, to));
+    return { vis, own, enemy, cost, full: w.full, canStrike: w.canStrike, step: (from, to, left, fresh) => stepLeft(cost, shore, from, to, left, fresh) };
   }
 
   function heapPush(h, v) {
@@ -123,10 +164,26 @@
     return top;
   }
 
+  // Is there any way at all? Much cheaper than finding out with a full search.
+  function connected(board, from, dest) {
+    const seen = new Uint8Array(N), todo = [from];
+    seen[from] = 1;
+    for (let k = 0; k < todo.length; k++) {
+      for (const i of HEX.neighbors(todo[k])) {
+        if (i === dest) return true;
+        if (seen[i] || board.enemy[i] || board.cost(i) === Infinity) continue;
+        seen[i] = 1;
+        todo.push(i);
+      }
+    }
+    return false;
+  }
+
   // Dijkstra over (tile, moves left, fresh = at the start of a turn), ordered by turns, then most moves left,
-  // then fewest steps, then tile seen from the player's side. avoidOwn: never end a turn on an own unit.
+  // then fewest steps, then tile seen from the player's side. avoidOwn: never end a turn on an own unit. In the long game
+  // that is only for this turn, and for units that stay where they are: the others will have moved on by then.
   function search(state, unit, dest, attack, board, avoidOwn) {
-    const p = unit.owner, SLOTS = 32, STEP = 1024;
+    const p = unit.owner, SLOTS = 32, STEP = 1024, long = D.MODE === 'long';
     const { own, enemy } = board;
     const best = new Int32Array(N * SLOTS).fill(-1), parent = new Int32Array(N * SLOTS).fill(-1);
     const done = new Uint8Array(N * SLOTS), heap = [];
@@ -136,7 +193,7 @@
       best[node] = v; parent[node] = from;
       heapPush(heap, (((turn * 16 + 15 - m) * STEP + steps) * N + side(p, tile)) * 2 + fresh);
     };
-    const full = i => Math.min(15, movesFrom(state, unit, i));
+    const full = i => Math.min(15, board.full(i));
     add(unit.at, full(unit.at), 1, 0, 0, -1);
     while (heap.length) {
       let key = heapPop(heap);
@@ -161,12 +218,11 @@
         path.reverse();
         return { path, turns: turn + 1, reachThisTurn };
       }
-      const canStop = !avoidOwn || !own[tile];
+      const canStop = !avoidOwn || !own[tile] || (long && turn > 0 && own[tile] === 1);
       for (const next of HEX.neighbors(tile)) {
         if (enemy[next] && !(attack && next === dest && canStop)) continue;
-        const c = board.cost(next);
-        if (c === Infinity || !(m >= c || fresh)) continue;
-        add(next, Math.max(0, m - c), 0, turn, steps + 1, node);
+        const left = board.step(tile, next, m, fresh);
+        if (left >= 0) add(next, left, 0, turn, steps + 1, node);
       }
       if (!fresh && canStop && turn < 200) add(tile, full(tile), 1, turn + 1, steps, node);
     }
@@ -180,8 +236,10 @@
     opts = opts || {};
     if (!Number.isInteger(dest) || dest < 0 || dest >= N) return null;
     if (dest === unit.at) return { path: [], turns: 0, reachThisTurn: 0 };
+    if (isAir(unit)) return M.airBases(state, unit).includes(dest) ? { path: [dest], turns: 1, reachThisTurn: 1 } : null;
     const board = knownBoard(state, unit, opts.vis);
     if (board.cost(dest) === Infinity || (board.enemy[dest] && !opts.attack) || board.enemy[dest] === 2) return null;
+    if ((opts.attack && !board.canStrike(dest)) || !connected(board, unit.at, dest)) return null;
     return search(state, unit, dest, !!opts.attack, board, true)
       || search(state, unit, dest, !!opts.attack, board, false);
   }
@@ -197,9 +255,7 @@
         if (left[i] !== m) continue;
         for (const next of HEX.neighbors(i)) {
           if (board.enemy[next]) continue;
-          const c = board.cost(next);
-          if (c === Infinity || (m < c && i !== unit.at)) continue;
-          const rest = Math.max(0, m - c);
+          const rest = board.step(i, next, m, i === unit.at);
           if (rest > left[next]) { left[next] = rest; byMoves[rest].push(next); }
         }
       }
@@ -207,6 +263,7 @@
     return left;
   }
   function reachable(state, unit, vis) {
+    if (isAir(unit)) return Object.fromEntries(M.airBases(state, unit).map(i => [i, 0]));
     const board = knownBoard(state, unit, vis), left = flood(state, unit, board), out = {};
     for (let i = 0; i < N; i++) if (left[i] >= 0 && i !== unit.at && !board.own[i]) out[i] = left[i];
     return out;
@@ -216,15 +273,16 @@
     if (!isRanged(unit) && !canMelee(unit)) return out;
     const board = knownBoard(state, unit, vis);
     if (isRanged(unit)) {
+      if (!board.canStrike(unit.at)) return out;   // not from a boat
       for (const i of HEX.within(unit.at, D.UNITS[unit.type].rng)) if (board.enemy[i] === 1 && board.vis[i]) out.push(i);
       return out;
     }
     const left = flood(state, unit, board);
     for (let i = 0; i < N; i++) {
       if (board.enemy[i] !== 1 || !board.vis[i]) continue;
-      const c = moveCost(state, unit, i);
-      if (c === Infinity) continue;
-      if (HEX.neighbors(i).some(n => n === unit.at || (left[n] >= c && !board.own[n]))) out.push(i);
+      if (!board.canStrike(i)) continue;
+      const near = n => n === unit.at ? board.step(n, i, left[n], true) >= 0 : left[n] >= 0 && !board.own[n] && board.step(n, i, left[n], false) >= 0;
+      if (HEX.neighbors(i).some(near)) out.push(i);
     }
     return out;
   }
@@ -234,7 +292,10 @@
     if (i === undefined || i === null) i = unit.at;
     if (unit.type !== 'settler') return no('Only settlers can found a city');
     if (i !== unit.at && !exploredBy(state, unit.owner, i)) return no('Not explored yet');
-    if (D.TERRAIN[state.tiles[i].t].impassable) return no('Cities need solid ground');
+    const t = state.tiles[i];
+    if (D.TERRAIN[t.t].impassable || (t.f && D.FEATURES[t.f].impassable)) return no('Cities need solid ground');
+    if (t.camp) return no('There is a camp here');
+    if (t.d) return no('There is a district here');
     const o = ownerAt(state, i);
     if (o !== null && o !== unit.owner) return no('Inside enemy borders');
     for (const id in state.cities) {
@@ -323,7 +384,8 @@
     return hp;
   }
 
-  const damageTable = (() => {
+  let damageTable = null;
+  function makeDamageTable() {
     const C = D.COMBAT, out = [];
     const clamp = v => Math.max(C.minDamage, Math.min(C.maxDamage, Math.round(v)));
     let up = C.baseDamage, down = C.baseDamage;
@@ -334,7 +396,7 @@
       down = down * C.stepDen / C.stepNum;
     }
     return out;
-  })();
+  }
   function damage(diff) {
     const max = D.COMBAT.maxDiff;
     return damageTable[max + Math.max(-max, Math.min(max, Math.round(diff)))];
@@ -345,7 +407,7 @@
     const ranged = isRanged(unit);
     if (!ranged && !canMelee(unit)) return null;
     let foe = cityAt(state, target);
-    if (!foe || foe.owner === unit.owner) foe = unitAt(state, target);
+    if (!foe || foe.owner === unit.owner) foe = groundAt(state, target);
     if (!foe || foe.owner === unit.owner || shielded(state, foe)) return null;
     if (from === undefined || from === null) {
       from = unit.at;
@@ -354,17 +416,18 @@
         if (way && way.path.length > 1) from = way.path[way.path.length - 2];
       }
     }
-    const att = strength(state, unit, { role: ranged ? 'shoot' : 'attack', vs: foe, at: target, from });
-    const def = isCity(foe) ? cityStrength(state, foe)
-      : strength(state, foe, { role: 'defend', vs: unit, at: target, from });
-    const overrun = !ranged && !isCity(foe) && !isMilitary(foe);
-    const dmg = overrun ? D.COMBAT.maxDamage : damage(att.total - def.total);
-    const back = ranged || overrun ? 0 : damage(def.total - att.total);
+    const att = M.strength(state, unit, { role: ranged ? 'shoot' : 'attack', vs: foe, at: target, from });
+    const def = isCity(foe) ? M.cityStrength(state, foe)
+      : M.strength(state, foe, { role: 'defend', vs: unit, at: target, from });
+    const overrun = !ranged && !isCity(foe) && !isMilitary(foe), wild = unit.owner === 2 && isCity(foe);
+    let dmg = overrun ? D.COMBAT.maxDamage : damage(att.total - def.total);
+    if (wild) dmg = Math.max(1, Math.floor(dmg * D.BARBARIANS.cityDamage / 100));
+    const back = ranged ? M.returnFire(state, unit, target) : overrun ? 0 : damage(def.total - att.total);
     const attackerDies = back >= unit.hp, beaten = dmg >= foe.hp;
     return {
       kind: ranged ? 'ranged' : 'melee', dmg, back, attackerDies,
       defenderDies: !isCity(foe) && beaten,
-      captures: isCity(foe) && !ranged && beaten && !attackerDies,
+      captures: isCity(foe) && !ranged && beaten && !attackerDies && !wild,
       attStrength: att.total, defStrength: def.total, attParts: att.parts, defParts: def.parts,
     };
   }
@@ -659,15 +722,40 @@
     return (h >>> 0).toString(16).padStart(8, '0');
   }
 
-  FT.rules = {
-    visible, exploredBy, unitsOf, citiesOf, unitAt, cityAt, ownerAt,
-    isMilitary, isRanged, canMelee, shielded,
-    moveCost, movesOf, findPath, reachable, attackTargets, canFound,
-    strength, cityStrength, cityMaxHp, damage, previewCombat,
-    lowCityBonus, techCost, canResearch, techPath,
-    tileYield, workable, cityYields, autoWork,
-    itemCost, buyCost, buildOptions, upgradeCost, upkeep, income, score,
-    turnSeconds, era, hash,
+  // Everything that is not the same in the long game: FT.rulesLong has all of these too. Shared code calls them
+  // through M, everybody else through FT.rules, which always leads to the live mode.
+  const SHORT = {
+    visible, moveCost, movesFrom, walker, airBases: () => [], returnFire: () => 0,
+    strength, cityStrength, cityMaxHp, era, lowCityBonus, techCost,
+    tileYield, workable, cityYields, autoWork, itemCost, buyCost, buildOptions, upgradeCost, upkeep, income, score, turnSeconds,
   };
-  if (typeof module !== 'undefined' && module.exports) module.exports = FT;
+
+  // Everything derived from DATA. Runs again whenever the mode changes.
+  function refresh() {
+    M = D.MODE === 'long' ? FT.rulesLong : SHORT;
+    N = HEX.N;
+    YIELDS = D.YIELDS;
+    zero = YIELDS.includes('c') ? () => ({ f: 0, p: 0, g: 0, s: 0, c: 0 }) : () => ({ f: 0, p: 0, g: 0, s: 0 });
+    damageTable = makeDamageTable();
+    yieldCache.clear();
+  }
+  refresh();
+  FT.onMode(refresh);
+
+  FT.rules = {
+    playerOf, exploredBy, unitsOf, citiesOf, unitAt, groundAt, airAt, cityAt, ownerAt,
+    isMilitary, isRanged, isAir, canMelee, shielded,
+    movesOf, stepFrom, findPath, reachable, attackTargets, canFound,
+    damage, previewCombat, canResearch, techPath, newestUpgrade, hash,
+  };
+  for (const k of Object.keys(SHORT)) FT.rules[k] = (...args) => M[k](...args);
+  FT.rulesKit = { side, addTo, sumParts, isCity, knownBoard, flood, heapPush, heapPop };   // only for rules-long.js
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = FT;
+    // Node: bring the long half along, fresh, so that tests need not know that there are two files.
+    const file = require('path').join(__dirname, 'rules-long.js');
+    delete require.cache[file];
+    require(file);
+  }
 })(typeof globalThis !== 'undefined' ? globalThis : this);

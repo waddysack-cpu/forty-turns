@@ -5,13 +5,16 @@
 // Use: const { room, key } = FT.net.newRoom();  link = FT.net.makeLink(pageUrl, room, key);
 //      const s = FT.net.createSession({ role, room, key, me, onEvent });  if (saved) s.setLocalState(saved);
 // On resume call setLocalState in the same task as createSession. onEvent gets ({ type, ...fields }).
-// Extra event: submitted { turn, orders } = orders for this turn were already sent before a refresh.
+// Extra events: submitted { turn, orders } = orders for this turn were already sent before a refresh.
+// version { same } = whether the other page has the very same game, told when that is known or changes.
 (function (root) {
   'use strict';
   const FT = root.FT = root.FT || {};
 
   const RELAYS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
   const BEAT = 4000, OFFLINE = 13000, SEAT_FREE = 60000, CHUNK = 60000, MAX_CHUNKS = 64, MAX_PACKET = 1 << 20;
+  // The number in the address of this file, see index.html.
+  const BUILD = (/[?&]v=([\w.-]+)/.exec(root.document && root.document.currentScript && root.document.currentScript.src) || [])[1] || '';
   const enc = new TextEncoder(), dec = new TextDecoder();
 
   const realClock = {
@@ -257,7 +260,25 @@
   function cleanSettings(s) {
     const step = x => Math.max(0, Math.min(5, Math.floor(Number(x)) || 0));
     const h = Array.isArray(s.handicaps) ? s.handicaps : [];
-    return { timer: !!s.timer, handicaps: [step(h[0]), step(h[1])] };
+    // An older page sends no mode: that is the short game.
+    return { timer: !!s.timer, handicaps: [step(h[0]), step(h[1])], mode: s.mode === 'long' ? 'long' : 'short', barbarians: s.barbarians !== false };
+  }
+  // The games this page can play. An older page says nothing about it and knows only the short one.
+  const ownModes = () => FT.modes ? FT.modes() : ['short'];
+  const cleanModes = m => Array.isArray(m) ? m.filter(x => typeof x === 'string').slice(0, 8).map(x => x.slice(0, 24)) : ['short'];
+  // A short fingerprint of the game on this page: all numbers of every mode, and the build for the code.
+  let print = null;
+  function ownVersion() {
+    if (print) return print;
+    let h = 2166136261;
+    const mode = FT.useMode && FT.DATA.MODE;
+    for (const m of mode ? ownModes() : []) {
+      FT.useMode(m);
+      const text = JSON.stringify(FT.DATA);
+      for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619) >>> 0;
+    }
+    if (mode) FT.useMode(mode);
+    return print = h.toString(36) + '.' + BUILD;
   }
   const cleanOrders = o => isObj(o) ? o : { units: {}, cities: {}, research: null };
   const goodState = s => isObj(s) && Number.isInteger(s.turn) && s.turn >= 1 && Array.isArray(s.players) &&
@@ -267,6 +288,7 @@
   const configOf = s => ({
     seed: s.seed, timer: false,
     players: s.players.map(p => ({ name: p.name, civ: p.civ, handicap: p.handicap })),
+    ...(s.mode ? { mode: s.mode, barbarians: !s.wild || s.wild.camps } : {}),
   });
 
   // ---------- session ----------
@@ -284,7 +306,7 @@
       tok: old.tok || toB64(random(12)), born: Math.max(clock.now(), (old.born || 0) + 1),
       peer: old.peer || null, match: old.match || null, sent: old.sent || {},
     };
-    const sid = toB64(random(9));
+    const sid = toB64(random(9)), version = opts.version || ownVersion();
     let me = cleanMe(opts.me), settings = null, link = null, codec = null, closed = false, relays = 0, online = false;
     let seq = 0, lastSend = 0, nextBeat = 0, lastTick = clock.now(), timer = null, poked = false, again = false;
 
@@ -293,7 +315,7 @@
     let emitted = 0, readyTurn = 0, announced = 0, wantRematch = false, sawRematch = false;
 
     // The other player. at = what their last heartbeat said.
-    const peer = { tok: disk.peer, me: null, sid: null, born: 0, n: 0, at: null, seen: -Infinity, away: 0, bye: null };
+    const peer = { tok: disk.peer, me: null, modes: ['short'], same: null, sid: null, born: 0, n: 0, at: null, seen: -Infinity, away: 0, bye: null };
     let toldFull = false;
     const last = {}, chunks = new Map();
     let seen = new Set(), seenBefore = new Set();
@@ -361,7 +383,7 @@
     function beat() {
       nextBeat = clock.now() + BEAT;
       send('hb', {
-        me, set: isHost ? settings : null, m: cur ? cur.m : 0, id: cur ? cur.id : null,
+        me, modes: ownModes(), ver: version, set: isHost ? settings : null, m: cur ? cur.m : 0, id: cur ? cur.id : null,
         turn: step, sub: !!sent[step], have: !!got[step], hash, rm: wantRematch,
       });
     }
@@ -488,11 +510,16 @@
       peer.n = m.n;
       if (toldFull) { toldFull = false; peer.me = null; }   // refused before, let in now: 'peer' tells the app
       const who = cleanMe(m.me);
+      peer.modes = cleanModes(m.modes);
       if (!peer.me || who.name !== peer.me.name || who.civ !== peer.me.civ) { peer.me = who; emit('peer', { ...who }); }
       if (!isHost && isObj(m.set)) {
         const s = cleanSettings(m.set);
         if (JSON.stringify(s) !== JSON.stringify(settings)) { settings = s; emit('settings', { ...s }); }
       }
+      if (closed) return;
+      // A page from before there was a version says nothing. It knows only the short game, which is still the same.
+      const same = m.ver === undefined || m.ver === version;
+      if (same !== peer.same) { peer.same = same; emit('version', { same }); }
       if (closed) return;
       peer.at = { m: m.m, id: m.id, turn: m.turn, sub: m.sub, have: m.have, hash: m.hash };
       if (m.rm && sameMatch(m) && !sawRematch) { sawRematch = true; emit('rematch'); }
@@ -589,6 +616,7 @@
     return {
       role, room,
       get peer() { return peer.me ? { ...peer.me } : null; },
+      get peerModes() { return peer.modes.slice(); },
       get connected() { return online; },
       get relays() { return relays; },
       get submitted() { return !!sent[step]; },

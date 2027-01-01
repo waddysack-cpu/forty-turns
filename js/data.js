@@ -1,11 +1,14 @@
-// All rules numbers live here. Balance changes should only ever touch this file.
+// All rules numbers of the short game live here. Balance changes should only ever touch this file.
+// The long game has its own set in data-long.js; FT.useMode at the bottom decides which one is live.
 // y = yields: f food, p production, g gold, s science. Whole numbers only.
 (function (root) {
   'use strict';
   const FT = root.FT = root.FT || {};
 
-  const DATA = {
+  const SHORT = {
+    MODE: 'short',
     VERSION: 1,
+    YIELDS: ['f', 'p', 'g', 's'],
     W: 22, H: 14,                 // H must be even: tile i mirrors to tile W*H-1-i
     MAX_TURNS: 40,
     TURN_SECONDS: { first: 60, from: 15, to: 70 }, // turn 1, turn 2, last turn; even growth between. 1699 s in all
@@ -200,6 +203,31 @@
     },
   };
 
+  // Only the long game has these. Empty here, so that code for both modes can simply look.
+  Object.assign(SHORT, { DISTRICTS: {}, IMPROVEMENTS: {}, POLICY_TREES: {}, POLICIES: {}, PROJECTS: {}, CITY_STATES: {} });
+
+  // ---------- Modes ----------
+  // FT.DATA is the one live set of rules. Switching replaces its keys in place, so everybody may keep the object
+  // itself, but nothing taken out of it: whoever does registers a hook with FT.onMode and takes it again there.
+  const SETS = { short: SHORT }, hooks = [];
+  const known = mode => typeof mode === 'string' && Object.prototype.hasOwnProperty.call(SETS, mode);
+  const DATA = Object.assign({}, SHORT);
+
   FT.DATA = DATA;
+  FT.addMode = (mode, data) => { SETS[mode] = Object.assign(data, { MODE: mode }); };
+  FT.modes = () => Object.keys(SETS);
+  // An unknown mode, also one whose file is not loaded, is the short one. Returns the mode that is on now.
+  FT.useMode = mode => {
+    mode = known(mode) ? mode : 'short';
+    if (mode === DATA.MODE) return mode;
+    SETS[DATA.MODE] = Object.assign({}, DATA);   // keeps numbers somebody tried out at run time
+    for (const k of Object.keys(DATA)) delete DATA[k];
+    Object.assign(DATA, SETS[mode]);
+    for (const fn of hooks) fn(mode);
+    return mode;
+  };
+  // fn runs after every switch, in order of registration, but not now: call it yourself once at load.
+  FT.onMode = fn => { hooks.push(fn); return fn; };
+  FT.modeOf = state => (state && state.mode) || 'short';
   if (typeof module !== 'undefined' && module.exports) module.exports = FT;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

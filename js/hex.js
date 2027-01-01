@@ -3,17 +3,12 @@
 (function (root) {
   'use strict';
   const FT = root.FT = root.FT || {};
-  const { W, H } = FT.DATA;
-  const N = W * H;
+  let W, H, N;                    // of the live mode, see refresh()
   const EVEN = [[1, 0], [0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1]];
   const ODD = [[1, 0], [1, -1], [0, -1], [-1, 0], [0, 1], [1, 1]];
   const col = i => i % W, row = i => (i - i % W) / W;
   const at = (c, r) => (c < 0 || r < 0 || c >= W || r >= H) ? -1 : r * W + c;
-  const neighborTable = [];
-  for (let i = 0; i < N; i++) {
-    const c = col(i), r = row(i);
-    neighborTable.push((r & 1 ? ODD : EVEN).map(([dc, dr]) => at(c + dc, r + dr)).filter(x => x >= 0));
-  }
+  let neighborTable = [];
   const q = i => col(i) - (row(i) - (row(i) & 1)) / 2;
   function dist(a, b) {
     const dq = q(a) - q(b), dr = row(a) - row(b);
@@ -22,7 +17,7 @@
   const ringCache = new Map();
   // All tiles within `radius` of i, including i, sorted by index.
   function within(i, radius) {
-    const key = i * 16 + radius;
+    const key = i * 64 + radius;
     let out = ringCache.get(key);
     if (!out) {
       out = [];
@@ -32,7 +27,7 @@
     return out;
   }
   FT.hex = {
-    N, col, row, at, dist, within,
+    N: 0, col, row, at, dist, within,
     neighbors: i => neighborTable[i],
     mirror: i => N - 1 - i,       // 180 degree rotation of the map
     // Centre of tile i in units where a hex has "size" 1 (corner radius).
@@ -52,5 +47,18 @@
       return best;
     },
   };
+  // Another mode has another map size: same object, new tables.
+  function refresh() {
+    W = FT.DATA.W; H = FT.DATA.H;
+    FT.hex.N = N = W * H;
+    ringCache.clear();
+    neighborTable = [];
+    for (let i = 0; i < N; i++) {
+      const c = col(i), r = row(i);
+      neighborTable.push((r & 1 ? ODD : EVEN).map(([dc, dr]) => at(c + dc, r + dr)).filter(x => x >= 0));
+    }
+  }
+  refresh();
+  FT.onMode(refresh);
   if (typeof module !== 'undefined' && module.exports) module.exports = FT;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

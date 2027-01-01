@@ -4,8 +4,13 @@
   'use strict';
   const FT = root.FT = root.FT || {};
   const { DATA, hex } = FT;
-  const { UNITS, BUILDINGS, WONDERS, TECHS, TERRAIN, FEATURES, RESOURCES } = DATA;
-  const FAIR = Object.keys(WONDERS).find(id => WONDERS[id].victory);
+  let UNITS, BUILDINGS, WONDERS, TECHS, TERRAIN, FEATURES, RESOURCES, FAIR;   // of the live mode
+  function refresh() {
+    ({ UNITS, BUILDINGS, WONDERS, TECHS, TERRAIN, FEATURES, RESOURCES } = DATA);
+    FAIR = Object.keys(WONDERS).find(id => WONDERS[id].victory);
+  }
+  refresh();
+  FT.onMode(refresh);
 
   // noise: random factor on choices. army: size of the standing army.
   // nerve: superiority wanted before an assault (lower = bolder). slip: chance to overlook an attack.
@@ -57,6 +62,9 @@
   }
 
   function plan(state, p, opts) {
+    FT.useMode(FT.modeOf(state));
+    // The long game has its own player in ai-long.js (FT.aiLong). Without that file the seat just waits.
+    if (DATA.MODE === 'long') return FT.aiLong ? FT.aiLong.plan(state, p, opts) : { units: {}, cities: {}, research: null };
     const o = opts || {};
     const R = FT.rules;
     const level = LEVELS[o.level] || LEVELS.normal;

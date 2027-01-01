@@ -1,9 +1,14 @@
 // Turn resolution. Takes a state and both players' orders, returns a new state and what happened.
 // Everything the two players compete for is decided at the same moment, never "player 0 first".
+// What only the long game has is in engine-long.js and hangs on here as L (null in the short game).
 (function (root) {
   'use strict';
   const FT = root.FT = root.FT || {};
-  const D = FT.DATA, HEX = FT.hex, R = FT.rules, N = HEX.N;
+  const D = FT.DATA, HEX = FT.hex, R = FT.rules;
+  let N, L;                       // of the live mode
+  const refresh = () => { N = HEX.N; L = D.MODE === 'long' ? FT.engineLong : null; };
+  refresh();
+  FT.onMode(refresh);
   const BEFORE = -1, AFTER = 99;  // event steps outside the movement
   const MAX_QUEUE = 30;           // nobody plans further; keeps junk orders small
 
@@ -14,7 +19,7 @@
   // Objects with whole-number keys always list them in ascending order.
   const unitsIn = st => Object.values(st.units);
   const citiesIn = st => Object.values(st.cities);
-  const solid = t => !D.TERRAIN[t.t].impassable;
+  const solid = t => !D.TERRAIN[t.t].impassable && !(t.f && D.FEATURES[t.f].impassable);
   // Tile order as seen from the player's own side, so ties are mirrored too.
   const side = (p, i) => p === 1 ? N - 1 - i : i;
   const nearestFirst = (p, from) => (a, b) => HEX.dist(a, from) - HEX.dist(b, from) || side(p, a) - side(p, b);
@@ -23,10 +28,13 @@
 
   function newUnit(st, owner, type, at, rank) {
     const id = st.nextId++;
-    return st.units[id] = { id, owner, type, at, hp: 100, fort: 0, dest: null, sleep: false, rank };
+    const u = st.units[id] = { id, owner, type, at, hp: 100, fort: 0, dest: null, sleep: false, rank };
+    if (L) L.newUnit(st, u);
+    return u;
   }
 
   function createGame(config) {
+    FT.useMode(config.mode);
     const map = FT.map.generate(config.seed);
     const st = {
       v: D.VERSION, seed: config.seed, turn: 1, maxTurns: D.MAX_TURNS, W: D.W, H: D.H,
@@ -42,11 +50,13 @@
       }),
       cities: {}, units: {}, wondersBuilt: {}, nextId: 1, winner: null, winType: null,
     };
+    if (L) L.newGame(st);
     for (const p of [0, 1]) {
       const start = map.starts[p];
       const spots = HEX.within(start, 2).filter(i => solid(st.tiles[i])).sort(nearestFirst(p, start));
       D.START.units.forEach((type, k) => newUnit(st, p, type, spots[k], 0));
     }
+    if (L) L.neutrals(st, map, config);
     for (const p of [0, 1]) {
       st.players[p].explored = R.visible(st, p);
       st.players[p].score = R.score(st, p).total;
@@ -77,7 +87,7 @@
     }
     ctx.unsettled = [];
     if (!st.players[0].met) {
-      const seen = x => !!ctx.vis[1 - x.owner][x.at];
+      const seen = x => x.owner < 2 && !!ctx.vis[1 - x.owner][x.at];
       ctx.met = ctx.met || unitsIn(st).some(seen) || citiesIn(st).some(seen);
     }
   }
@@ -97,6 +107,7 @@
 
   // Can work on this item go on? Units keep going even when a newer type exists.
   function canContinue(st, city, id) {
+    if (L) return L.canContinue(st, city, id);
     if (has(D.UNITS, id)) return true;
     if (has(D.BUILDINGS, id)) {
       const needs = D.BUILDINGS[id].needs;
@@ -106,6 +117,7 @@
   }
 
   function cleanQueue(st, city, list, buy) {
+    if (L) return L.cleanQueue(st, city, list.slice(0, MAX_QUEUE), buy);
     const options = new Map(R.buildOptions(st, city).map(o => [o.id, o])), out = [];
     for (const id of list.slice(0, MAX_QUEUE)) {
       if (typeof id !== 'string') continue;
@@ -121,10 +133,10 @@
   function buyItem(ctx, city, id) {
     const { st } = ctx, pl = st.players[city.owner];
     const o = R.buildOptions(st, city).find(x => x.id === id);
-    if (!o || !o.ok || o.kind === 'wonder' || o.buy > pl.gold) return;
+    if (!o || !o.ok || o.buy === null || o.buy > pl.gold) return;
     pl.gold -= o.buy;
     // The purchase finishes what was already in work.
-    if (o.kind === 'building') city.queue = city.queue.filter(x => x !== id);
+    if (o.kind !== 'unit') city.queue = city.queue.filter(x => x !== id);
     else if (city.queue[0] === id && city.stored[id]) city.queue.shift();
     delete city.stored[id];
     ctx.bought.push({ city, id });
@@ -167,6 +179,7 @@
         pop: 1, food: 0, hp: 0, buildings: [], queue: [], stored: {}, overflow: 0,
         focus: 'balanced', worked: [], hitTurn: 0, foundedTurn: st.turn,
       };
+      if (L) L.newCity(st, city);
       city.hp = R.cityMaxHp(st, city);
       delete st.units[u.id];
       fresh.push(city);
@@ -186,19 +199,22 @@
       }
     }
     for (const c of citiesIn(st)) {
+      if (c.owner === 2) continue;
       const all = orders[c.owner].cities, o = has(all, c.id) ? all[c.id] : null;
       if (!isObj(o)) continue;
+      if (L) L.cityOrder(st, c, o);
       if (Array.isArray(o.queue)) c.queue = cleanQueue(st, c, o.queue, o.buy);
       if (['balanced', 'food', 'production', 'gold', 'science'].includes(o.focus)) c.focus = o.focus;
       if (typeof o.buy === 'string') buyItem(ctx, c, o.buy);
     }
     for (const u of unitsIn(st)) {
+      if (u.owner === 2) continue;
       const all = orders[u.owner].units, o = has(all, u.id) ? all[u.id] : null;
-      if (!isObj(o)) continue;
+      if (!isObj(o) || (L && L.unitOrder(ctx, u, o))) continue;
       const rest = () => { u.dest = null; u.fort = 0; u.sleep = false; };
       if (o.t === 'move' && isTile(o.dest) && o.dest !== u.at) { rest(); u.dest = o.dest; }
       else if (o.t === 'attack' && R.canMelee(u) && enemySeen(ctx, u.owner, o.target)) { rest(); ctx.attacks.set(u.id, o.target); }
-      else if (o.t === 'shoot' && R.isRanged(u) && enemySeen(ctx, u.owner, o.target)
+      else if (o.t === 'shoot' && R.isRanged(u) && !(L && R.embarked(st, u)) && enemySeen(ctx, u.owner, o.target)
         && HEX.dist(u.at, o.target) <= D.UNITS[u.type].rng) { rest(); ctx.shots.set(u.id, o.target); }
       else if (o.t === 'fortify' && R.isMilitary(u)) { u.dest = null; u.sleep = false; ctx.fortified.add(u.id); }
       else if (o.t === 'sleep') { u.dest = null; u.sleep = true; }
@@ -220,6 +236,7 @@
       ctx.busy.add(u.id);
     }
     foundCities(ctx, settlers);
+    if (L) L.afterOrders(ctx, orders);
     for (const c of citiesIn(st)) c.worked = R.autoWork(st, c);
   }
 
@@ -228,7 +245,7 @@
   function enemyOn(st, p, i) {
     const city = R.cityAt(st, i);
     if (city && city.owner !== p) return { city, unit: null };
-    const unit = R.unitAt(st, i);
+    const unit = R.groundAt(st, i);
     return unit && unit.owner !== p ? { city: null, unit } : null;
   }
   // The same, but only what may be attacked.
@@ -240,8 +257,9 @@
 
   function killUnit(ctx, u, by, owner, step) {
     const { st } = ctx;
-    st.players[owner].kills++;
-    if (by) by.rank = Math.min(D.COMBAT.maxRank, by.rank + 1);
+    R.playerOf(st, owner).kills++;
+    if (L) L.killed(ctx, owner);
+    if (by && owner !== 2) by.rank = Math.min(D.COMBAT.maxRank, by.rank + 1);
     delete st.units[u.id];
     emit(ctx, { k: 'die', step, unit: u.id, type: u.type, owner: u.owner, at: u.at, by: by ? by.id : null }, [0, 1], [u.at]);
   }
@@ -252,8 +270,10 @@
     const { st } = ctx, perUnit = new Map();
     for (const h of hits) {
       if (h.city) {
-        h.city.hp = Math.max(0, h.city.hp - h.dmg);
+        // Barbarians never bring a city down.
+        h.city.hp = Math.max(h.owner === 2 ? Math.min(1, h.city.hp) : 0, h.city.hp - h.dmg);
         h.city.hitTurn = st.turn;
+        if (h.city.minor) h.city.anger[h.owner] = st.turn;
       } else {
         h.unit.hp -= h.dmg;
         if (!perUnit.has(h.unit)) perUnit.set(h.unit, []);
@@ -263,7 +283,7 @@
     const dead = [...perUnit.keys()].filter(u => u.hp <= 0).sort((a, b) => a.id - b.id);
     for (const u of dead) {
       const top = perUnit.get(u).sort((a, b) => b.dmg - a.dmg || (a.by ? a.by.id : 0) - (b.by ? b.by.id : 0))[0];
-      if (top.melee && !R.isMilitary(u)) st.players[top.owner].gold += D.COMBAT.civilianBounty;
+      if (top.melee && !R.isMilitary(u)) R.playerOf(st, top.owner).gold += D.COMBAT.civilianBounty;
       killUnit(ctx, u, top.by, top.owner, step);
     }
   }
@@ -272,6 +292,7 @@
   function exchange(st, a, b) {
     if (R.shielded(st, a) || R.shielded(st, b)) return { dmgA: 0, dmgB: 0 };
     const armedA = R.isMilitary(a), armedB = R.isMilitary(b), all = D.COMBAT.maxDamage;
+    if (L && !L.armed(a) && !L.armed(b) && !(armedA && armedB)) return { dmgA: 0, dmgB: 0 };
     if (!armedA || !armedB) return { dmgA: armedB ? all : 0, dmgB: armedA ? all : 0 };
     const sa = R.strength(st, a, { role: 'attack', vs: b, at: b.at, from: a.at }).total;
     const sb = R.strength(st, b, { role: 'attack', vs: a, at: a.at, from: b.at }).total;
@@ -286,27 +307,35 @@
 
   function rangedFire(ctx) {
     const { st } = ctx, hits = [];
-    const shot = (shooter, foe, dmg, at) => {
+    const shot = (shooter, foe, dmg, at, from, back) => {
       const isUnit = has(shooter, 'type'), to = foe.city || foe.unit;
       hits.push({ unit: foe.unit, city: foe.city, dmg, by: isUnit ? shooter : null, owner: shooter.owner, melee: false });
-      emit(ctx, {
-        k: 'shot', step: BEFORE, from: shooter.at, to: at, [isUnit ? 'unit' : 'city']: shooter.id,
+      const ev = {
+        k: 'shot', step: BEFORE, from, to: at, [isUnit ? 'unit' : 'city']: shooter.id,
         target: foe.city ? 'city' : 'unit', id: to.id, dmg,
-      }, [0, 1], [shooter.at, at]);
+      };
+      if (back) {                 // anti-aircraft fire
+        ev.back = back;
+        hits.push({ unit: shooter, dmg: back, by: null, owner: to.owner, melee: false });
+      }
+      emit(ctx, ev, [0, 1], [from, at]);
     };
     for (const [id, target] of ctx.shots) {
       const u = st.units[id], foe = foeOn(st, u.owner, target);
       ctx.busy.add(id);
-      if (foe) shot(u, foe, R.previewCombat(st, u, target).dmg, target);
+      if (foe) { const r = R.previewCombat(st, u, target); shot(u, foe, r.dmg, target, u.at, r.back); }
     }
     for (const c of citiesIn(st)) {
-      if (!c.buildings.some(b => D.BUILDINGS[b].strike)) continue;
-      const prey = unitsIn(st).filter(u => u.owner !== c.owner && ctx.vis[c.owner][u.at]
-        && HEX.dist(u.at, c.at) <= D.CITY.strikeRange && !R.cityAt(st, u.at) && !R.shielded(st, u)).sort((a, b) => a.hp - b.hp || a.id - b.id)[0];
-      if (!prey) continue;
-      const att = R.cityStrength(st, c, { noGarrison: true }).total;
-      const def = R.strength(st, prey, { role: 'defend', vs: c, at: prey.at, from: c.at }).total;
-      shot(c, { unit: prey, city: null }, R.damage(att - def), prey.at);
+      if (c.owner === 2) continue;   // city-states have their own moment later
+      const guns = L ? R.strikeTiles(c) : c.buildings.some(b => D.BUILDINGS[b].strike) ? [c.at] : [];
+      for (const from of guns) {
+        const prey = unitsIn(st).filter(u => u.owner !== c.owner && ctx.vis[c.owner][u.at]
+          && HEX.dist(u.at, from) <= D.CITY.strikeRange && !R.isAir(u) && !R.cityAt(st, u.at) && !R.shielded(st, u)).sort((a, b) => a.hp - b.hp || a.id - b.id)[0];
+        if (!prey) continue;
+        const att = R.cityStrength(st, c, { noGarrison: true }).total;
+        const def = R.strength(st, prey, { role: 'defend', vs: c, at: prey.at, from }).total;
+        shot(c, { unit: prey, city: null }, R.damage(att - def), prey.at, from, 0);
+      }
     }
     applyHits(ctx, hits, BEFORE);
   }
@@ -322,6 +351,7 @@
       const target = ctx.attacks.has(u.id) ? ctx.attacks.get(u.id) : null;
       const goal = target !== null ? target : u.dest;
       if (goal === null) continue;
+      if (R.isAir(u)) { L.rebase(ctx, u); continue; }
       const way = R.findPath(st, u, goal, { attack: target !== null, vis: ctx.vis[u.owner] });
       if (!way || !way.path.length) { u.dest = null; continue; }
       movers.push({ u, target, start: u.at, path: way.path, k: 0, pos: u.at, left: R.movesOf(st, u), fresh: true, active: true, legs: [], result: null });
@@ -342,11 +372,12 @@
       ctx.huts.push({ p: u.owner, at: to, id: tile.hut });
       tile.hut = null;
     }
+    if (L) L.landed(ctx, u);
   }
 
   function advance(ctx, m, step, landing) {
     const { u } = m, from = m.pos, to = m.path[m.k];
-    m.left -= R.moveCost(ctx.st, u, to);
+    m.left = R.stepFrom(ctx.st, u, from, to, m.left, m.fresh);
     m.fresh = false;
     m.k++;
     if (landing) land(ctx, m, to);
@@ -361,7 +392,7 @@
   function settle(ctx, movers) {
     const { st } = ctx, waiting = new Map();
     for (const m of movers) {
-      if (!st.units[m.u.id] || m.pos === m.u.at || R.unitAt(st, m.pos) || enemyOn(st, m.u.owner, m.pos)) continue;
+      if (!st.units[m.u.id] || m.pos === m.u.at || R.groundAt(st, m.pos) || enemyOn(st, m.u.owner, m.pos)) continue;
       if (!waiting.has(m.pos)) waiting.set(m.pos, []);
       waiting.get(m.pos).push(m);
     }
@@ -371,32 +402,32 @@
   // Next tile is possible at all and affordable. New ground may turn out to be a mountain: then look for a way round.
   function readyToStep(ctx, m) {
     const { st } = ctx, { u } = m;
-    let cost = R.moveCost(st, u, m.path[m.k]);
-    if (cost === Infinity) {
+    if (R.moveCost(st, u, m.path[m.k]) === Infinity) {
       const goal = m.path[m.path.length - 1];
       const way = m.pos === u.at ? R.findPath(st, u, goal, { attack: m.target !== null, vis: ctx.vis[u.owner] }) : null;
       if (!way || !way.path.length) { halt(m); return false; }
       m.path = way.path; m.k = 0;
-      cost = R.moveCost(st, u, m.path[0]);
     }
-    if (cost <= m.left || (m.fresh && cost !== Infinity)) return true;
+    if (R.stepFrom(st, u, m.pos, m.path[m.k], m.left, m.fresh) >= 0) return true;
     m.active = false;
     return false;
   }
 
   function captureCity(ctx, city, p, by, from, step) {
-    const { st } = ctx, loser = city.owner, inside = R.unitAt(st, city.at);
+    const { st } = ctx, loser = city.owner, inside = R.groundAt(st, city.at);
     if (inside) killUnit(ctx, inside, by, p, step);
     if (city.capital) ctx.capitalLost[loser] = true;
     city.owner = p;
     city.pop = Math.max(1, Math.floor(city.pop / 2));
     city.hp = D.CITY.captureSetsHp;
     city.food = 0;
-    city.buildings = city.buildings.filter(b => !['walls', 'castle', 'barracks'].includes(b));
+    const gone = D.CITY.captureLoses || ['walls', 'castle', 'barracks'];
+    city.buildings = city.buildings.filter(b => !gone.includes(b));
     city.queue = [];
     city.stored = {};
     city.overflow = 0;
     city.focus = 'balanced';
+    if (L) L.captured(ctx, city, loser, by, step);
     city.worked = R.autoWork(st, city);
     ctx.bought = ctx.bought.filter(b => b.city !== city);
     emit(ctx, { k: 'capture', step, city: city.id, from, to: p, at: city.at }, [0, 1], [city.at]);
@@ -419,7 +450,7 @@
         f.dealt = ev.dmgB = r.dmg;
         ev.dmgA = r.back;
         hits.push({ unit: b, city, dmg: r.dmg, by: a, owner: a.owner, melee: true });
-        if (r.back) hits.push({ unit: a, dmg: r.back, by: b, owner: 1 - a.owner, melee: true });
+        if (r.back) hits.push({ unit: a, dmg: r.back, by: b, owner: (b || city).owner, melee: true });
         if (city) ev.city = city.id;
       }
       ctx.busy.add(a.id);
@@ -457,7 +488,7 @@
   // so tiles are settled from the front of each column backwards; what remains are closed rings.
   function decideMoves(st, movers) {
     const next = m => m.path[m.k];
-    const standing = new Map(unitsIn(st).map(u => [u.at, u])), moverOf = new Map(movers.map(m => [m.u.id, m]));
+    const standing = new Map(unitsIn(st).filter(u => !R.isAir(u)).map(u => [u.at, u])), moverOf = new Map(movers.map(m => [m.u.id, m]));
     const clashes = [], entering = new Map(), lanes = new Map();
     for (const m of movers) {
       m.result = null;
@@ -552,7 +583,8 @@
       const { u } = m;
       if (!st.units[u.id] || u.dest === null) continue;
       // A friend stays put on its goal or in its only way: that is as far as it goes, the player decides again.
-      if (u.at === m.start || m.pos === u.dest) { u.dest = null; continue; }
+      // In the long game it waits for a friend in its way that is on the move itself.
+      if ((u.at === m.start && !(L && L.queuing(ctx, m))) || m.pos === u.dest) { u.dest = null; continue; }
       // What it sees now sends it back where it came from. Going on by itself, it could walk to and fro for ever.
       const way = R.findPath(st, u, u.dest, { vis: ctx.vis[u.owner] });
       if (!way || way.path.includes(m.start)) u.dest = null;
@@ -562,16 +594,18 @@
   // ---------- New units on the map ----------
 
   // requests: { owner, at }. Returns a tile or null for each. If both players would get the same tile, neither does.
-  function placeUnits(st, requests) {
+  // fits(request, tile): ground it can stand on.
+  function placeUnits(st, requests, fits) {
+    fits = fits || ((r, i) => solid(st.tiles[i]));
     const banned = new Set();
     for (;;) {
       const taken = new Map(), out = [];
       let clash = false;
-      for (const u of unitsIn(st)) taken.set(u.at, null);
+      for (const u of unitsIn(st)) if (!R.isAir(u)) taken.set(u.at, null);
       for (const r of requests) {
         const free = HEX.within(r.at, 2).filter(i => {
           const city = R.cityAt(st, i);
-          return solid(st.tiles[i]) && !banned.has(i) && !st.tiles[i].hut && (!city || city.owner === r.owner)
+          return fits(r, i) && !banned.has(i) && !st.tiles[i].hut && (!city || city.owner === r.owner)
             && (!taken.has(i) || (taken.get(i) !== null && taken.get(i) !== r.owner));
         }).sort(nearestFirst(r.owner, r.at));
         const spot = free.length ? free[0] : null;
@@ -592,6 +626,7 @@
       emit(ctx, { k: 'hut', step: AFTER, p: h.p, at: h.at, id: h.id }, [h.p], [h.at]);
       if (hut.gold) pl.gold += hut.gold;
       if (hut.science) pl.overflow += hut.science;
+      if (hut.culture) pl.culture += hut.culture;
       if (hut.unit) found.push({ owner: h.p, at: h.at, type: hut.unit });
       if (hut.pop) {
         const city = R.citiesOf(st, h.p).sort((a, b) => HEX.dist(a.at, h.at) - HEX.dist(b.at, h.at) || a.id - b.id)[0];
@@ -693,6 +728,7 @@
       const pl = st.players[c.owner];
       if (pl.wonders.includes(id)) continue;
       pl.wonders.push(id);
+      if (L) L.wonderBuilt(ctx, c, id);
       st.wondersBuilt[id] = (st.wondersBuilt[id] || []).concat(pl.id).sort((a, b) => a - b);
       if (D.WONDERS[id].victory) ctx.fair[pl.id] = true;
       drop(c, id);
@@ -701,7 +737,7 @@
     for (const id of new Set(finished.map(f => f.id))) {
       for (const c of citiesIn(st)) {
         if (!c.queue.includes(id) && !has(c.stored, id)) continue;
-        const gold = c.stored[id] || 0;
+        const gold = L ? L.leftOver(st, c, id) : c.stored[id] || 0;
         st.players[c.owner].gold += gold;
         drop(c, id);
         emit(ctx, { k: 'wonderLost', step: AFTER, p: c.owner, id, city: c.id, gold }, [c.owner], []);
@@ -714,7 +750,7 @@
     // Costs use what the other player knew before this turn, so finishing at the same time gives no discount.
     const before = st.players.map(pl => ({ techs: pl.techs.slice() }));
     for (const pl of st.players) {
-      const p = pl.id, view = { players: before.map((b, k) => k === p ? pl : b) };
+      const p = pl.id, view = Object.assign({}, st, { players: before.map((b, k) => k === p ? pl : Object.assign({}, st.players[k], b)) });
       let pool = pl.overflow + science[p];
       while (pl.research) {
         // need can be below 0 when the discount came late: the surplus goes on to the next tech.
@@ -725,6 +761,7 @@
         pl.techs.push(id);
         pl.research = pl.queue.length ? pl.queue.shift() : null;
         emit(ctx, { k: 'tech', step: AFTER, p, id }, [p], []);
+        if (L) L.once(ctx, p, D.TECHS[id].once, null);
       }
       pl.overflow = pool;
     }
@@ -744,7 +781,8 @@
     const { st } = ctx, heal = D.COMBAT.heal, maxFort = D.COMBAT.fortify.length - 1;
     for (const u of unitsIn(st)) {
       const busy = ctx.busy.has(u.id), own = R.ownerAt(st, u.at) === u.owner;
-      if (!busy) u.hp = Math.min(100, u.hp + (own && R.cityAt(st, u.at) ? heal.city : own ? heal.own : heal.neutral));
+      const rest = (own && R.cityAt(st, u.at) ? heal.city : own ? heal.own : heal.neutral) + (L ? L.healing(st, u) : 0);
+      if (!busy) u.hp = Math.min(100, u.hp + rest);
       // fort 0 means "not fortified", so a unit attacked while digging in still gets its first level.
       if (u.sleep || u.fort > 0 || ctx.fortified.has(u.id)) u.fort = busy ? Math.max(1, u.fort) : Math.min(maxFort, u.fort + 1);
     }
@@ -752,6 +790,7 @@
   }
 
   function economy(ctx) {
+    if (L) { L.economy(ctx); return; }
     const { st } = ctx, yields = new Map(), science = [0, 0], gold = [0, 0];
     for (const c of citiesIn(st)) {
       const y = R.cityYields(st, c);
@@ -771,16 +810,17 @@
 
   // ---------- Phase 7: who won ----------
 
+  const byScore = ([a, b]) => { const d = a.score - b.score || a.kills - b.kills; return d > 0 ? 0 : d < 0 ? 1 : 'draw'; };
   function decideWinner(ctx) {
-    const { st } = ctx, [a, b] = st.players;
+    const { st } = ctx;
     for (const pl of st.players) pl.score = R.score(st, pl.id).total;
     const one = flags => flags[0] === flags[1] ? null : flags[0] ? 0 : 1;
     const loser = one(ctx.capitalLost), fair = one(ctx.fair);
-    if (loser !== null) { st.winner = 1 - loser; st.winType = 'capital'; }
+    if (L) L.decide(ctx);
+    else if (loser !== null) { st.winner = 1 - loser; st.winType = 'capital'; }
     else if (!ctx.capitalLost[0] && fair !== null) { st.winner = fair; st.winType = 'fair'; }
     else if (ctx.capitalLost[0] || ctx.fair[0] || st.turn >= st.maxTurns) {
-      const d = a.score - b.score || a.kills - b.kills;
-      st.winner = d > 0 ? 0 : d < 0 ? 1 : 'draw';
+      st.winner = byScore(st.players);
       st.winType = 'score';
     }
     if (st.winner === null) st.turn++;
@@ -790,11 +830,12 @@
   // ---------- A whole turn ----------
 
   function resolveTurn(state, orders) {
+    FT.useMode(FT.modeOf(state));
     const st = clone(state);
     if (st.winner !== null) return { state: st, events: [] };
     const clean = [0, 1].map(p => {
       const o = Array.isArray(orders) && isObj(orders[p]) ? orders[p] : {};
-      return { units: isObj(o.units) ? o.units : {}, cities: isObj(o.cities) ? o.cities : {}, research: o.research };
+      return { units: isObj(o.units) ? o.units : {}, cities: isObj(o.cities) ? o.cities : {}, research: o.research, policies: o.policies, envoys: o.envoys, resign: o.resign };
     });
     const ctx = {
       st, events: [], unsettled: [], vis: [R.visible(st, 0), R.visible(st, 1)], met: false,
@@ -802,11 +843,13 @@
       busy: new Set(),            // moved, fought, shot or upgraded: no healing
       capitalLost: [false, false], fair: [false, false],
     };
+    if (L && L.start(ctx, clean)) { decideWinner(ctx); return { state: st, events: ctx.events }; }
     instantOrders(ctx, clean);
     look(ctx);
     rangedFire(ctx);
     look(ctx);
     movement(ctx);
+    if (L) L.afterMoves(ctx);
     openHuts(ctx);
     economy(ctx);
     look(ctx);
@@ -821,5 +864,15 @@
   }
 
   FT.engine = { createGame, emptyOrders, resolveTurn };
-  if (typeof module !== 'undefined' && module.exports) module.exports = FT;
+  FT.engineKit = {                // only for engine-long.js
+    AFTER, has, isObj, isTile, unitsIn, citiesIn, solid, side, emit, look, newUnit, claimTiles, killUnit, applyHits,
+    placeUnits, growCity, orderUnit, postpone, finishWonders, learn, payUpkeep, recover, byScore,
+  };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = FT;
+    // Node: bring the long half along, fresh, as rules.js does.
+    const file = require('path').join(__dirname, 'engine-long.js');
+    delete require.cache[file];
+    require(file);
+  }
 })(typeof globalThis !== 'undefined' ? globalThis : this);

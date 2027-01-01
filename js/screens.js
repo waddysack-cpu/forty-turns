@@ -3,7 +3,16 @@
 (function (root) {
   'use strict';
   const FT = root.FT = root.FT || {};
-  const D = FT.DATA;
+  // The rules of every mode that is loaded: a screen may talk about the game that is not being played right now.
+  const RULES = {}, now = FT.useMode ? FT.DATA.MODE : 'short';
+  for (const m of FT.modes ? FT.modes() : ['short']) { if (FT.useMode) FT.useMode(m); RULES[m] = { ...FT.DATA }; }
+  if (FT.useMode) FT.useMode(now);
+  const rulesOf = mode => RULES[mode] || RULES.short;
+  const CIVS = RULES.short.CIVS;          // names, colours and leaders are the same in both, only the texts differ
+  const MODES = {
+    short: { name: RULES.short.MAX_TURNS + ' turns', about: 'About 25 minutes' },
+    long: { name: 'Endless', about: 'No turn limit, much bigger' },
+  };
   const NAME_MAX = 16;
   const SVG = 'http://www.w3.org/2000/svg';
 
@@ -30,7 +39,7 @@
   const cleanName = s => String(s || '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX);
 
   function crest(civ) {
-    const c = D.CIVS[civ];
+    const c = CIVS[civ];
     const s = svg('svg', { viewBox: '0 0 48 56', class: 'crest', 'aria-hidden': 'true' },
       svg('path', { d: 'M4 4h40v26c0 12-9 19-20 24C13 49 4 42 4 30z', fill: c.color, stroke: c.accent, 'stroke-width': 3 }));
     if (c.mountain) {
@@ -43,25 +52,54 @@
     return s;
   }
 
+  // A few choices side by side, one is on. options: [[key, text, small?], ...]
+  function choice(cls, label, options, onPick) {
+    const all = options.map(([key, text, small]) => ({
+      key, b: h('button.level', { type: 'button', role: 'radio', onclick: () => { pick(key); onPick(key); } }, small ? [h('strong', null, text), h('small', null, small)] : text),
+    }));
+    function pick(key) { for (const o of all) o.b.setAttribute('aria-checked', String(o.key === key)); }
+    return { el: h('div.levels' + cls, { role: 'radiogroup', 'aria-label': label }, all.map(o => o.b)), pick, off(key, off) { for (const o of all) if (o.key === key) setOff(o.b, off); } };
+  }
+  const modeChoice = onPick => {
+    const c = choice('.modes', 'Length of the game', Object.keys(RULES).map(m => [m, MODES[m].name, MODES[m].about]), onPick);
+    c.el.hidden = Object.keys(RULES).length < 2;
+    return c;
+  };
+  // The graphics setting, in the menu and during a match. p.gfx = { setting, now, can }
+  function graphics(on) {
+    const note = h('small'), c = choice('', 'Graphics', [['auto', 'Auto'], ['high', 'High'], ['simple', 'Simple']], s => on.setGraphics(s));
+    const el = h('div.graphics', null, h('span', null, 'Graphics', note), c.el);
+    return {
+      el,
+      set(g) {
+        el.hidden = !g;
+        if (!g) return;
+        c.pick(g.setting);
+        c.off('high', !g.can);
+        setText(note, !g.can ? 'This browser cannot show the 3D world' : g.now === 'high' ? 'The map is a 3D world' : g.setting === 'high' ? '3D does not work here right now' : 'The map is flat, easy on the device');
+      },
+    };
+  }
+
   // Name field plus the two civ cards. Used by menu, lobby and join.
   function identity(id, onChange) {
-    let civ = null;
+    let civ = null, mode = null;
     const input = h('input.field', {
       type: 'text', id: id + '-name', maxlength: NAME_MAX, autocomplete: 'off', autocapitalize: 'words', spellcheck: 'false',
       oninput: () => onChange(value()),
       onkeydown: e => { if (e.key === 'Enter') input.blur(); },
     });
-    const cards = Object.keys(D.CIVS).map(key => {
-      const c = D.CIVS[key];
+    const cards = Object.keys(CIVS).map(key => {
+      const c = CIVS[key], ability = h('span'), leader = h('span');
       const card = h('button.civ', { type: 'button', role: 'radio', onclick: () => { pick(key); onChange(value()); } },
         crest(key),
         h('span.civ-text', null,
           h('span.civ-name', null, c.name), h('span.civ-leader', null, c.leader),
-          h('span.civ-ability', null, h('b', null, c.ability + ':'), ' ' + c.abilityText),
-          h('span.civ-ability', null, h('b', null, c.leaderAbility + ':'), ' ' + c.leaderText)));
+          h('span.civ-ability', null, h('b', null, c.ability + ':'), ' ', ability),
+          h('span.civ-ability', null, h('b', null, c.leaderAbility + ':'), ' ', leader)));
       card.style.setProperty('--civ', c.color);
       card.style.setProperty('--civ-accent', c.accent);
-      return { key, card };
+      return { key, card, ability, leader };
     });
     function pick(key) {
       civ = key;
@@ -74,7 +112,11 @@
         h('div.label', { id: id + '-civ' }, 'Your civilisation'),
         h('div.civs', { role: 'radiogroup', 'aria-labelledby': id + '-civ' }, cards.map(c => c.card))),
       value,
-      set(me) {
+      set(me, m = 'short') {
+        if (m !== mode) {
+          mode = m;
+          for (const c of cards) { const r = rulesOf(m).CIVS[c.key]; setText(c.ability, r.abilityText); setText(c.leader, r.leaderText); }
+        }
         if (document.activeElement !== input && input.value !== me.name) input.value = me.name || '';
         if (me.civ !== civ) pick(me.civ);
       },
@@ -86,7 +128,7 @@
     const el = h('div.person', null, dot, h('span.person-text', null, h('span.label', null, label), name), note);
     return { el, set(n, text, online) { setText(name, n); setText(note, text); dot.classList.toggle('on', !!online); } };
   }
-  const civName = civ => (D.CIVS[civ] ? D.CIVS[civ].name : '');
+  const civName = civ => (CIVS[civ] ? CIVS[civ].name : '');
 
   function relayText(relays) {
     return relays > 0 ? '' : 'Connecting to the relay servers. If this stays here, check your internet connection.';
@@ -96,37 +138,51 @@
   const dialog = (label, ...kids) => h('div.veil', null, h('section.panel.dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': label }, kids));
   const button = (text, fn, cls = '') => h('button.btn' + cls, { type: 'button', onclick: fn }, text);
 
-  const TIMER = `${D.TURN_SECONDS.first} seconds for turn 1, then ${D.TURN_SECONDS.from}, growing to ${D.TURN_SECONDS.to} by turn ${D.MAX_TURNS}`;
+  const clockText = mode => { const r = rulesOf(mode), t = r.TURN_SECONDS; return `${t.first} seconds for turn 1, then ${t.from}, growing to ${t.to} by turn ${t.until || r.MAX_TURNS}`; };
   const MAC = /Mac/.test(navigator.platform) && !navigator.maxTouchPoints;
   const LEVELS = [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']];
 
   const build = {
     menu(on) {
+      const FIRST = 4;           // so many matches to go on with are shown at once
+      let all = false, last = null;
       const id = identity('menu', v => on.saveMe(v));
-      const levels = LEVELS.map(([key, text]) => {
-        const b = h('button.level', { type: 'button', role: 'radio', onclick: () => { pick(key); on.setLevel(key); } }, text);
-        return { key, b };
-      });
-      function pick(key) { for (const l of levels) l.b.setAttribute('aria-checked', String(l.key === key)); }
+      const levels = choice('', 'Computer level', LEVELS, key => on.setLevel(key)), mode = modeChoice(m => on.setMode(m)), look = graphics(on);
       const saves = h('div.saves');
       const cont = (s, i) => h('button.btn.continue' + (i ? '' : '.main'), { type: 'button', onclick: () => on.continueGame(s.id) },
         h('span', null, s.over ? 'Show the result' : 'Continue'),
-        h('span.sub', null, (s.over ? 'Match' : `Turn ${s.turn} of ${s.maxTurns},`) + ` against ${s.opponent}`));
+        h('span.sub', null, (s.over ? 'Match' : s.maxTurns ? `Turn ${s.turn} of ${s.maxTurns},` : `Endless, turn ${s.turn},`) + ` against ${s.opponent}`));
+      // A new practice match takes the place of the old one of the same length.
+      const running = () => last.saves.find(s => s.practice && !s.over && s.turn > 1 && !s.maxTurns === (last.mode === 'long'));
+      const question = h('p'), sure = h('div.sure', { hidden: true }, question, h('div.btn-row', null, button('Yes, start again', () => on.practise()), button('No, keep it', () => ask(false), '.main')));
+      const ask = open => {
+        sure.hidden = !open;
+        if (!open) return;
+        setText(question, `Start again? Your match on turn ${running().turn} will be lost.`);
+        sure.scrollIntoView({ block: 'nearest' });
+        sure.querySelector('.main').focus({ preventScroll: true });
+      };
       const online = button('Create online game', () => on.createOnline(), '.main.wide');
       const el = sheet(
-        h('header.title', null, h('h1', null, 'Forty Turns'), h('p', null, 'Two players, one map, thirty minutes.')),
-        saves, id.el, online,
+        h('header.title', null, h('h1', null, 'Forty Turns'), h('div.under', null, h('p', null, 'Two players, one map.'), button('How to play', () => on.howTo(), '.quiet.link'))),
+        saves, mode.el, id.el, online,
         h('div.practice', null,
-          button('Practise against the computer', () => on.practise()),
-          h('div.levels', { role: 'radiogroup', 'aria-label': 'Computer level' }, levels.map(l => l.b))),
-        button('How to play', () => on.howTo(), '.quiet.link'));
+          button('Practise against the computer', () => { if (running()) ask(true); else on.practise(); }),
+          levels.el), sure,
+        look.el);
       return {
         el,
         update(p) {
-          id.set(p);
-          pick(p.level);
+          id.set(p, p.mode);
+          levels.pick(p.level);
+          mode.pick(p.mode);
+          look.set(p.gfx);
           const list = p.saves || [];
-          if (saves.childElementCount !== list.length) saves.replaceChildren(...list.map(cont));
+          const key = JSON.stringify(list), some = all || list.length <= FIRST + 1 ? list : list.slice(0, FIRST);
+          if (last && (last.mode !== p.mode || saves.key !== key)) ask(false);
+          last = { mode: p.mode, saves: list };
+          const draw = some => saves.replaceChildren(...some.map(cont), ...(some.length < list.length ? [button(`Show ${list.length - some.length} older matches`, () => { all = true; draw(list); }, '.quiet.link')] : []));
+          if (saves.key !== key) { saves.key = key; draw(some); }
           saves.hidden = !list.length;
           online.classList.toggle('main', !list.length);
         },
@@ -145,9 +201,12 @@
       const share = button('Share', () => on.shareLink());
       const mine = person('You'), peer = person('Other player');
       const id = identity('lobby', v => on.setMe(v));
-      let settings = { timer: true, handicaps: [0, 0] };
+      let settings = { timer: true, handicaps: [0, 0], mode: 'short', barbarians: true };
       const send = change => on.setSettings({ ...settings, ...change });
-      const timer = h('input', { type: 'checkbox', onchange: () => send({ timer: timer.checked }) });
+      const timer = h('input', { type: 'checkbox', onchange: () => send({ timer: timer.checked }) }), clock = h('small');
+      const wild = h('input', { type: 'checkbox', onchange: () => send({ barbarians: wild.checked }) });
+      const wildRow = h('label.check', null, wild, h('span', null, 'Barbarians', h('small', null, 'Camps in the wild send raiders now and then')));
+      const mode = modeChoice(m => send({ mode: m }));
       const bonus = [0, 1].map(i => {
         const who = h('span.handicap-who'), val = h('output.num');
         const step = d => { const v = settings.handicaps.slice(); v[i] = Math.max(0, Math.min(5, v[i] + d)); send({ handicaps: v }); };
@@ -156,7 +215,7 @@
         return {
           el: h('div.handicap', null, who, less, val, more),
           set(name, v) {
-            setText(who, name); setText(val, v ? `+${v * D.HANDICAP_STEP}%` : 'None');
+            setText(who, name); setText(val, v ? `+${v * rulesOf(settings.mode).HANDICAP_STEP}%` : 'None');
             setOff(less, v <= 0); setOff(more, v >= 5);
             less.setAttribute('aria-label', 'Less for ' + name); more.setAttribute('aria-label', 'More for ' + name);
           },
@@ -169,8 +228,8 @@
         h('p.lead', null, 'Send this link. It opens the game in their browser.'),
         link, h('div.btn-row', null, copy, share),
         h('div.people', null, mine.el, peer.el), error, note, start,
-        h('div.label', null, 'Match settings'),
-        h('label.check', null, timer, h('span', null, 'Turn timer', h('small', null, TIMER))),
+        h('div.label', null, 'Match settings'), mode.el,
+        h('label.check', null, timer, h('span', null, 'Turn timer', clock)), wildRow,
         h('p.fine', null, 'Extra yields for a less experienced player:'),
         bonus[0].el, bonus[1].el,
         h('details.change', null, h('summary', null, 'Change my name or civilisation'), id.el),
@@ -181,11 +240,15 @@
           settings = p.settings;
           if (link.value !== p.link) link.value = p.link;
           share.hidden = !p.canShare;
-          id.set(p.me);
+          id.set(p.me, settings.mode);
           const other = p.peer ? p.peer.name || 'Guest' : 'Nobody yet';
           mine.set(p.me.name || 'Host', civName(p.me.civ), p.relays > 0);
           peer.set(other, p.peer ? (p.peerOnline ? civName(p.peer.civ) : 'Offline') : 'Waiting', p.peer && p.peerOnline);
           timer.checked = p.settings.timer;
+          setText(clock, clockText(settings.mode));
+          wild.checked = p.settings.barbarians !== false;
+          wildRow.hidden = settings.mode !== 'long';
+          mode.pick(settings.mode);
           bonus[0].set(p.me.name || 'You', p.settings.handicaps[0]);
           bonus[1].set(p.peer ? other : 'Other player', p.settings.handicaps[1]);
           const ready = !!(p.peer && p.peerOnline);
@@ -202,23 +265,26 @@
       const id = identity('join', v => on.setMe(v));
       let waiting = false;
       const go = button('Join the match', () => on.join(id.value()), '.main.wide');
-      const host = person('Host');
+      const host = person('Host'), kind = h('p.kind');
       const note = h('p.note', { role: 'status' }), error = h('p.error', { role: 'alert' });
       const el = sheet(
         h('header.title', null, h('h1', null, 'Forty Turns'), h('p', null, 'You are invited to a match.')),
-        h('div.people', null, host.el), id.el, error, go, note,
+        kind, h('div.people', null, host.el), id.el, error, go, note,
         button('How to play', () => on.howTo(), '.quiet.link'), button('Leave', () => on.leave(), '.quiet.link'));
       return {
         el,
         update(p) {
           waiting = !!p.waiting;
-          id.set(p.me);
+          const s = p.settings, mode = s && s.mode || 'short';
+          id.set(p.me, mode);
+          kind.hidden = !p.peer;
+          kind.replaceChildren(h('strong', null, MODES[mode].name), ' ' + (mode === 'long' ? 'No turn limit. It is saved after every turn, so you can go on another day.' : MODES[mode].about + '.'));
           const name = p.peer ? p.peer.name || 'Host' : 'Looking for the host';
           host.set(name, p.peer ? (p.peerOnline ? civName(p.peer.civ) : 'Offline') : '', p.peer && p.peerOnline);
           host.el.hidden = !waiting && !p.peer;
           go.hidden = waiting;
           setText(error, p.error || '');
-          const s = p.settings, extra = s && s.handicaps[1] ? ` You get +${s.handicaps[1] * D.HANDICAP_STEP}% on all yields.` : '', clock = !s ? '' : s.timer ? ` Turn timer: ${TIMER}.` : ' No turn timer.';
+          const extra = s && s.handicaps[1] ? ` You get +${s.handicaps[1] * rulesOf(mode).HANDICAP_STEP}% on all yields.` : '', clock = !s ? '' : s.timer ? ` Turn timer: ${clockText(mode)}.` : ' No turn timer.';
           setText(note, p.full || !waiting ? '' : relayText(p.relays)
             || (p.peer && p.peerOnline ? `You are in. ${name} starts the match.` + extra + clock : 'You are in. The host is not online yet, keep this page open.'));
         },
@@ -226,21 +292,56 @@
     },
 
     howto(on) {
-      const pct = D.LOW_CITY_BONUS;
       const icons = (...ids) => h('span.how-icons', null, ids.map(i => FT.render && FT.render.icon ? FT.render.icon(i, 28) : null));
       const rule = (title, text, ids) => h('li', null, h('h3', null, title), h('p', null, text), ids && icons(...ids));
+      const few = n => ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'][n];
+      function pageOf(mode) {
+        const D = rulesOf(mode), long = mode === 'long', pct = D.LOW_CITY_BONUS, none = pct.findIndex((v, n) => n && !v);
+        const bonus = pct.slice(1, none).map((v, i) => `${few(i + 1)} +${v}%`).join(', ') + `, ${few(none)} or more nothing`;
+        const shared = {
+          turns: 'You both plan at the same time. When both have pressed End turn, everything happens at once. If the turn timer is on, your turn ends by itself at zero.',
+          fight: 'No luck involved. You see the exact damage before you attack. Hills, forest and fortifying help the defender. Only units that fight up close can take a city. A city with walls shoots at one enemy within ' + D.CITY.strikeRange + ' tiles each turn, before anyone moves. A settler is safe while its owner has no city.',
+          control: 'Tap a unit, then tap a tile to send it there. Tap an enemy to see the fight, tap again to attack. Drag to move the map, ' + (MAC ? 'pinch to zoom (with a mouse: Command and the wheel).' : 'pinch or scroll to zoom.'),
+        };
+        if (!long) {
+          return [
+            rule('Win', `Capture the enemy capital, finish the World's Fair, or have the higher score after turn ${D.MAX_TURNS}.`),
+            rule('Turns', shared.turns),
+            rule('Cities', `A settler founds a city, at least ${D.CITY.minDistance} tiles from any other. Few cities earn more on everything: ${bonus}.`, ['settler']),
+            rule('Yields', 'Food grows the city, production builds, gold buys and pays the army, science learns technologies.', ['f', 'p', 'g', 's']),
+            rule('Fighting', shared.fight, ['warrior', 'archer']),
+            rule('Controls', shared.control),
+          ];
+        }
+        const E = D.ENVOY, charges = D.UNITS.builder.charges;
+        return [
+          rule('Win', `There is no turn limit. Hold the enemy capital for ${D.VICTORY.holdTurns} turns in a row or take every city. Or found a colony on Mars: build a spaceport, then finish its three projects. You can also resign.`),
+          rule('Turns', shared.turns + ' The match is saved after every turn: go on another day with Continue in the main menu.'),
+          rule('Cities', `A settler founds a city, at least ${D.CITY.minDistance} tiles from any other. Few cities earn more on everything: ${bonus}. Borders grow at ${D.CITY.borders[1]} and ${D.CITY.borders[2]} citizens.`, ['settler']),
+          rule('Yields', 'Food grows the city, production builds, gold buys and pays the army, science learns technologies, culture adopts policies. A city with nothing better to do can turn production into gold or science: Wealth and Research.', ['f', 'p', 'g', 's', 'c']),
+          rule('Builders', `A builder makes farms, mines and other improvements, ${few(charges)} times. Press Automate and it works by itself. Scouts can explore by themselves too.`, ['builder', 'farm', 'mine']),
+          rule('Districts', `Most buildings stand in a district. A city may have one, and one more for every ${D.DISTRICT.popPer} citizens. The tiles around it matter: a campus likes mountains, an industrial zone likes mines. Choose the tile yourself or let the game take the best one.`, ['campus', 'industry', 'theatre']),
+          rule('Policies', 'Culture adopts policies, and they stay for good. A finished tree gives an extra bonus. Once you have all policies, your culture becomes science.'),
+          rule('Stop a rocket', `You are told about every step of the other player to Mars. Take the city with the spaceport, or stand on the spaceport with a soldier and pillage it: its projects lose ${D.DISTRICTS.spaceport.damage.lose}% and stand still for ${D.DISTRICTS.spaceport.damage.turns} turns.`, ['spaceport']),
+          rule('City-states', `Every ${few(E.every)} turns or so you get a free envoy. With ${E.levels[0]}, ${E.levels[1]} and ${E.levels[2]} envoys a city-state gives growing bonuses. Whoever has the most there, and at least ${E.suzerain}, is its suzerain and gets something special on top.`),
+          rule('Barbarians', 'Camps in the wild send raiders. They do damage but never take a city. Step on a camp with a soldier to clear it and get gold.'),
+          rule('Sea and air', `Land units can cross coastal water after ${D.TECHS.sailing.name} and the ocean after ${D.TECHS.cartography.name}, but they are weak there. Ships come from cities by the water, aircraft from cities with an airfield.`, ['galley', 'biplane']),
+          rule('Fighting', shared.fight, ['warrior', 'archer']),
+          rule('Controls', shared.control),
+        ];
+      }
+      const list = h('ol.how'), keys = h('p.keys');
+      function open(m) {
+        list.replaceChildren(...pageOf(m));
+        setText(keys, 'Keys: Space next step, Esc close, arrows move the map, + and − zoom, T technologies, ' + (m === 'long' ? 'P policies, C city-states, V ways to win, ' : '') + 'Y yields. Right click also gives orders.');
+      }
+      const mode = modeChoice(open);
       const el = dialog('How to play',
-        h('h2', null, 'How to play'),
-        h('ol.how', null,
-          rule('Win', `Capture the enemy capital, finish the World's Fair, or have the higher score after turn ${D.MAX_TURNS}.`),
-          rule('Turns', 'You both plan at the same time. When both have pressed End turn, everything happens at once. If the turn timer is on, your turn ends by itself at zero.'),
-          rule('Cities', `A settler founds a city, at least ${D.CITY.minDistance} tiles from any other. Few cities earn more on everything: one +${pct[1]}%, two +${pct[2]}%, three +${pct[3]}%, four +${pct[4]}%, five or more nothing.`, ['settler']),
-          rule('Yields', 'Food grows the city, production builds, gold buys and pays the army, science learns technologies.', ['f', 'p', 'g', 's']),
-          rule('Fighting', 'No luck involved. You see the exact damage before you attack. Hills, forest and fortifying help the defender. Only units that fight up close can take a city. A city with walls shoots at one enemy within ' + D.CITY.strikeRange + ' tiles each turn, before anyone moves. A settler is safe while its owner has no city.', ['warrior', 'archer']),
-          rule('Controls', 'Tap a unit, then tap a tile to send it there. Tap an enemy to see the fight, tap again to attack. Drag to move the map, ' + (MAC ? 'pinch to zoom (with a mouse: Command and the wheel).' : 'pinch or scroll to zoom.'))),
-        h('p.keys', null, 'Keys: Space next step, Esc close, arrows move the map, + and − zoom, T technologies, Y yields. Right click also gives orders.'),
+        h('h2', null, 'How to play'), mode.el, list,
+        keys,
         button('Got it', () => on.back(), '.main.wide'));
-      return { el, update() {} };
+      let shown = null;
+      return { el, update(p) { if (shown) return; shown = RULES[p.mode] ? p.mode : 'short'; mode.pick(shown); open(shown); } };
     },
 
     pause(on) {
@@ -250,11 +351,24 @@
         clearTimeout(copy.timer);
         copy.timer = setTimeout(() => setText(copy, 'Copy the match link'), 1800);
       });
+      const look = graphics(on), question = h('p'), resign = button('Resign', () => ask(true));
+      const sure = h('div.sure', null, question, h('div.btn-row', null, button('Yes, resign', () => on.resign()), button('No, play on', () => ask(false), '.main')));
+      const ask = open => { sure.hidden = !open; resign.hidden = open; if (open) sure.querySelector('.main').focus({ preventScroll: true }); };
       const el = dialog('Menu', h('h2', null, 'Menu'), h('div.stack', null,
         button('Back to the match', () => on.resume(), '.main'), button('How to play', () => on.howTo()), copy,
-        button('Leave the match', () => on.leave())),
+        button('Leave the match', () => on.leave()), resign, sure), look.el,
         h('p.fine', null, 'The match is saved. You can continue it from the main menu.'));
-      return { el, update(p) { copy.hidden = !p.online || !p.link; } };
+      let first = true;
+      return {
+        el,
+        update(p) {
+          copy.hidden = !p.online || !p.link;
+          look.set(p.gfx);
+          setText(question, `Really resign? ${p.opponent || 'The other player'} wins the match.`);
+          if (first) { first = false; ask(!!p.askResign); }
+          if (!p.canResign) resign.hidden = sure.hidden = true;
+        },
+      };
     },
 
     end(on) {
@@ -308,12 +422,21 @@
 
   function reason(state, me, res) {
     const w = state.winner, name = i => state.players[i].name;
-    const turn = Math.min(state.turn, state.maxTurns);
+    const turn = state.maxTurns ? Math.min(state.turn, state.maxTurns) : state.turn;
     const totals = `${res[me].total} to ${res[1 - me].total}`;
     if (w === 'draw') return `Nothing between you after ${turn} turns: ${totals}.`;
-    const capital = `${D.CIVS[state.players[1 - w].civ].capital}`;
+    const capital = CIVS[state.players[1 - w].civ].capital;
     if (state.winType === 'capital') return w === me ? `You captured ${capital}, the capital of ${name(1 - me)}, on turn ${turn}.` : `${name(w)} captured your capital, ${capital}, on turn ${turn}.`;
     if (state.winType === 'fair') return w === me ? `Your World's Fair opened on turn ${turn}.` : `${name(w)} opened the World's Fair on turn ${turn}.`;
+    if (state.winType === 'space' && state.players[1 - w].projects.includes('marscolony')) return `You both founded a colony on Mars on turn ${turn}, but ${w === me ? 'yours' : 'the one of ' + name(w)} was ready first.`;
+    if (state.winType === 'space') return w === me ? `Your colony on Mars was founded on turn ${turn}.` : `${name(w)} founded a colony on Mars on turn ${turn}.`;
+    if (state.winType === 'resign') return w === me ? `${name(1 - me)} resigned on turn ${turn}.` : `You resigned on turn ${turn}.`;
+    if (state.winType === 'conquest') {
+      const gone = !FT.rules.citiesOf(state, 1 - w).length;
+      return w === me ? (gone ? `${name(1 - me)} has no city left on turn ${turn}.` : `You held ${capital}, the capital of ${name(1 - me)}, until turn ${turn}.`)
+        : gone ? `You lost your last city on turn ${turn}.` : `${name(w)} held your capital, ${capital}, until turn ${turn}.`;
+    }
+    if (!state.maxTurns) return `You both got there on turn ${turn}. The score decided: ${totals}.`;
     return `On score, ${totals}, after ${turn} turns.`;
   }
 
@@ -321,8 +444,11 @@
   function chart(history, colors, me, names) {
     if (history.length < 2) return null;
     const W = 420, H = 210, L = 34, R = 74, T = 14, B = 26;
+    const turns = history.length;
+    // A long match has hundreds of turns: about one point for every two pixels is all one can see. The last one stays.
+    if (turns > 160) { const step = Math.ceil(turns / 160); history = history.filter((_, t) => (turns - 1 - t) % step === 0); }
     const top = Math.max(10, ...history.flat());
-    const unit = [5, 10, 20, 25, 50, 100, 200, 250, 500, 1000].find(u => top / u <= 4) || Math.ceil(top / 4);
+    const unit = [5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000].find(u => top / u <= 4) || Math.ceil(top / 4);
     const max = Math.ceil(top / unit) * unit, last = history.length - 1;
     const x = t => L + (W - L - R) * t / last, y = v => H - B - (H - T - B) * v / max;
     const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart num', role: 'img', 'aria-label': `Score by turn. You ${history[last][me]}, ${names[1 - me]} ${history[last][1 - me]}.` });
@@ -340,7 +466,7 @@
       const label = i === me ? 'You' : names[i].length > 9 ? names[i].slice(0, 8) + '…' : names[i];
       s.append(svg('text', { x: W - R + 9, y: ends[i] + 4, class: 'name' }, label));
     }
-    s.append(svg('text', { x: L, y: H - 7 }, 'Turn 1'), svg('text', { x: W - R, y: H - 7, 'text-anchor': 'end' }, String(history.length)));
+    s.append(svg('text', { x: L, y: H - 7 }, 'Turn 1'), svg('text', { x: W - R, y: H - 7, 'text-anchor': 'end' }, String(turns)));
     return h('figure', null, h('figcaption.label', null, 'Score by turn'), s);
   }
 
