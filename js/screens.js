@@ -58,7 +58,8 @@
       key, b: h('button.level', { type: 'button', role: 'radio', onclick: () => { pick(key); onPick(key); } }, small ? [h('strong', null, text), h('small', null, small)] : text),
     }));
     function pick(key) { for (const o of all) o.b.setAttribute('aria-checked', String(o.key === key)); }
-    return { el: h('div.levels' + cls, { role: 'radiogroup', 'aria-label': label }, all.map(o => o.b)), pick, off(key, off) { for (const o of all) if (o.key === key) setOff(o.b, off); } };
+    const each = (key, f) => { for (const o of all) if (o.key === key) f(o.b); };
+    return { el: h('div.levels' + cls, { role: 'radiogroup', 'aria-label': label }, all.map(o => o.b)), pick, off: (key, off) => each(key, b => setOff(b, off)), hide: (key, hide) => each(key, b => { b.hidden = hide; }) };
   }
   const modeChoice = onPick => {
     const c = choice('.modes', 'Length of the game', Object.keys(RULES).map(m => [m, MODES[m].name, MODES[m].about]), onPick);
@@ -140,7 +141,7 @@
 
   const clockText = mode => { const r = rulesOf(mode), t = r.TURN_SECONDS; return `${t.first} seconds for turn 1, then ${t.from}, growing to ${t.to} by turn ${t.until || r.MAX_TURNS}`; };
   const MAC = /Mac/.test(navigator.platform) && !navigator.maxTouchPoints;
-  const LEVELS = [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']];
+  const LEVELS = [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard'], ['extreme', 'Extreme']];      // the last one only in Endless
 
   const build = {
     menu(on) {
@@ -174,6 +175,7 @@
         el,
         update(p) {
           id.set(p, p.mode);
+          levels.hide('extreme', p.mode !== 'long');
           levels.pick(p.level);
           mode.pick(p.mode);
           look.set(p.gfx);

@@ -98,6 +98,8 @@
 
   // The rules and the picture behind the menu and the lobby follow the choice made there.
   function table(m) { FT.useMode(m); scenery.start(); }
+  // Extreme plays only the long game. The choice is kept for when one comes back to it.
+  const levelNow = () => (level === 'extreme' && mode !== 'long' ? 'hard' : level);
   const look = () => ({ setting: FT.gfx.get(), now: gfx, can: !!FT.render3d && FT.gfx.supported().can });
   function showMenu() {
     session = null; lobby = null;
@@ -105,7 +107,7 @@
     clearHash();
     colour(me.civ);
     const saves = openSaves().map(s => ({ id: s.id, over: s.state.winner !== null, turn: s.state.turn, maxTurns: s.state.maxTurns, opponent: s.state.players[1 - s.me].name, practice: isBotSave(s.id) }));
-    go(() => screens.show('menu', { name: me.name, civ: me.civ, level, mode, saves, gfx: look() }));
+    go(() => screens.show('menu', { name: me.name, civ: me.civ, level: levelNow(), mode, saves, gfx: look() }));
     table(mode);
   }
   const lobbyError = () => lobby.error || (lobby.differs ? OTHER_VERSION : '');
@@ -153,7 +155,7 @@
     // The screen asks first when this would wipe a match that goes on.
     practise() {
       const other = Object.keys(D.CIVS).find(c => c !== me.civ);
-      startMatch({ id: mode === 'long' ? 'bot-long' : 'bot', kind: 'bot', me: 0, level }, {
+      startMatch({ id: mode === 'long' ? 'bot-long' : 'bot', kind: 'bot', me: 0, level: levelNow() }, {
         seed: newSeed(), timer: false, ...modeConfig(mode, true),
         players: [{ name: me.name || 'You', civ: me.civ, handicap: 0 }, { name: 'Computer', civ: other, handicap: 0 }],
       });
@@ -1431,7 +1433,7 @@
     bindInput();
     const known = read('me');
     if (known) me = { name: FT.screens.cleanName(known.name), civ: D.CIVS[known.civ] ? known.civ : me.civ };
-    level = ['easy', 'normal', 'hard'].includes(read('level')) ? read('level') : level;
+    level = ['easy', 'normal', 'hard', 'extreme'].includes(read('level')) ? read('level') : level;
     mode = FT.modes().includes(read('mode')) ? read('mode') : mode;
     setInterval(tick, 250);
     addEventListener('resize', () => { if (M) refresh(); else scenery.show(true); });

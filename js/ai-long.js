@@ -11,11 +11,12 @@
   // slip: chance to overlook an attack. bargain: worth of a purchase before it is made. thrift: gold kept back.
   // rush: how many turns of science ahead it starts to plan for Mars.
   // whim: how often a city builds just anything. vision: how much it values wonders. lazy: chance to leave envoys and
-  // policies for later. from: no attack on the other player before this turn.
+  // policies for later. from: no attack on the other player before this turn. coach: plays by what a strong human taught it.
   const LEVELS = {
     easy:   { noise: 1,    army: 0.6, nerve: 2.2, slip: 0.4, bargain: 4,   thrift: 300, whim: 0.55, vision: 0.5, lazy: 0.85, from: 90, cities: 0.6, upgrades: false },
     normal: { noise: 0.4,  army: 0.9, nerve: 1.5, slip: 0.1, bargain: 1,   thrift: 60,  whim: 0.12, vision: 0.9, lazy: 0.5, from: 40, cities: 0.8, upgrades: true },
     hard:   { noise: 0,    army: 1,   nerve: 1.2, slip: 0,   bargain: 0.6, thrift: 10,  whim: 0,   vision: 1,   lazy: 0,   from: 25, cities: 1, upgrades: true, rush: 100 },
+    extreme: { noise: 0,   army: 1,   nerve: 1.2, slip: 0,   bargain: 0.6, thrift: 10,  whim: 0,   vision: 1,   lazy: 0,   from: 25, cities: 1, upgrades: true, rush: 100, coach: true },
   };
   // cities: how many it settles. war: how much it wants to fight (1 = plans for it, 0 = only when it is easy).
   const STYLES = {
@@ -52,7 +53,7 @@
   // are worth early; vassal: soldiers for taking a city-state the other side is suzerain of (never another one), 0 = old habits; front: how much a place for a city towards
   // the other player is worth; walls: none before this turn unless somebody comes; honour, statecraft: worth of these policies; tree: how little a tree counts that is far from full.
   const COACH = { army: 0.6, calm: 0, bank: 0, builder: 20, huts: 14, hutsTill: 80, gardens: 3, gardensTill: 45, vassal: 4, front: 8, walls: 70, honour: 0.3, statecraft: 1.6, tree: 0.7, lasting: 1.6, end: 165, plans: 3 };
-  const PLAIN = { army: 1, calm: 9, bank: 0, builder: 0, huts: 4, hutsTill: 999, gardens: 1, gardensTill: 0, vassal: 0, front: 0, walls: 0, honour: 1, statecraft: 1, tree: 1.5, lasting: 0, end: 165, plans: 1 };   // a beginner knows nothing of it
+  const PLAIN = { army: 1, calm: 9, bank: 0, builder: 0, huts: 4, hutsTill: 999, gardens: 1, gardensTill: 0, vassal: 0, front: 0, walls: 0, honour: 1, statecraft: 1, tree: 1.5, lasting: 0, end: 165, plans: 1 };   // the levels without a coach
   const punchOf = U => Math.max(U.rstr || 0, U.str + (U.att || 0));
   const punch = u => punchOf(def(u));
 
@@ -124,7 +125,7 @@
     g.foeRef = Math.max(20, bestStrength(g, state.players[foe].techs));    // and one of theirs; their techs show in our prices
     // The air: how strong the aircraft are that both sides know how to build. A beginner never thinks of it.
     g.airMind = g.level.noise < 0.5;
-    g.coach = g.airMind ? COACH : PLAIN;
+    g.coach = g.level.coach ? COACH : PLAIN;
     g.myAir = bestAir(me.techs); g.foeAir = g.airMind ? bestAir(state.players[foe].techs) : 0;
     g.planes = g.units.filter(isAir);
     g.race = race(g);
