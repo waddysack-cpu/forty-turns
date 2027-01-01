@@ -44,6 +44,8 @@
     function yieldsAt(s, p, i) { if (yieldsFor !== s || yieldsOf !== p) { yields = new Map(); yieldsFor = s; yieldsOf = p; } let y = yields.get(i); if (!y) yields.set(i, y = FT.rules && FT.rules.tileYield ? FT.rules.tileYield(s, p, i) : FT.DATA.TERRAIN[s.tiles[i].t].y); return y; }
     const plateH = R => clamp(R * 0.255, 10.5, 17) * 1.62; // how high a name plate is
     const lowY = (q, k) => q.y + q.s * k * 0.44; // where the yields of a tile are
+    // From far away a name plate is wider than its tile: it then moves up, between the yields of its own row and those of the row above.
+    const plateUp = (q, k) => clamp(plateH(q.s) * 0.5 + 2 + clamp(q.s * 0.27, 7, 22) * 1.06 - q.s * k * 0.44, 0, q.s * k * 0.31);
 
     // --- units ---
     const isRecon = type => { const d = FT.DATA.UNITS[type]; return !!d && d.cls === 'recon'; };
@@ -83,14 +85,14 @@
       if (pre) { const aim = cityOn.get(pre.target), foe = Object.values(s.units).find(u => u.at === pre.target); lose.set('u' + pre.unit, pre.result.back || 0); if (aim) lose.set('c' + aim.id, pre.result.dmg); else if (foe) lose.set('u' + foe.id, pre.result.dmg); }
 
       // badges. A city: its garrison on it, its aircraft in a row over the name plate; with yields and from far away all of them in one row under the plate.
-      const plateLow = (i, q) => withYields ? q.y + plateH(q.s) * 0.5 : Math.min(ctx.project(center(i).x, clamp(world.height(center(i).x, center(i).y), 0, 0.4) + (cityOn.get(i).capital ? 0.46 : 0.36), center(i).y - 0.5, A).y, q.y - q.s * 0.5); // lower edge of the name plate
+      const plateLow = (i, q) => withYields ? q.y + plateH(q.s) * 0.5 - plateUp(q, k) : Math.min(ctx.project(center(i).x, clamp(world.height(center(i).x, center(i).y), 0, 0.4) + (cityOn.get(i).capital ? 0.46 : 0.36), center(i).y - 0.5, A).y, q.y - q.s * 0.5); // lower edge of the name plate
       const list = [], hangar = hangars(s, ctx.crowd || [], cityOn), guarded = new Set(), planes = new Map(); for (const p of ctx.crowd || []) if (!p.moving && cityOn.has(p.u.at)) { const slot = hangar.get(p.u.id); if (slot) planes.set(p.u.at, slot[1]); else guarded.add(p.u.at); }
       for (const p of ctx.crowd || []) {
         const u = p.u, pose = ctx.poses && ctx.poses.get(u.id), x0 = pose ? pose.x : p.x, z0 = pose ? pose.z : p.z, city = !p.moving && !p.far && cityOn.has(u.at), g0 = ctx.project(x0, city || !pose ? clamp(world.height(x0, z0), 0, 0.5) : Math.min(pose.y, 0.5), z0, { x: 0, y: 0, s: 1 }); if (!on(g0)) continue;
         const R = g0.s, slot = hangar.get(u.id); let d = withYields ? clamp(R * 0.46, Math.min(24, R * 0.8), 42) : clamp(R * 0.5, Math.min(30, R * 1.15), 46), x = g0.x, y; if (city || slot) d *= 0.84;
         const low = city && (withYields || R < 64), n = low ? (planes.get(u.at) || 0) + (guarded.has(u.at) ? 1 : 0) : slot ? slot[1] : 1; // how many stand in the row
         if (slot || (low && n > 1)) { x += ((slot ? slot[0] + n - slot[1] : 0) - (n - 1) / 2) * Math.min(d * 1.08, R * 1.75 / n) + (!city && withYields ? R * (n > 2 ? 0.25 : 0.1) : 0); /* beside the sign of a resource */ y = !city ? g0.y - R * k * (withYields ? 0.42 : 0.62) : low ? plateLow(u.at, g0) + 6 + d * 0.5 : plateLow(u.at, g0) - plateH(R) - d * 0.6; }
-        else if (city) { x += withYields ? 0 : pose && !pose.ship ? pose.ox * R : R * 0.36; y = withYields ? g0.y + plateH(R) * 0.5 + 6 + d * 0.5 : pose && !pose.ship ? g0.y + pose.oz * R * k - R * 0.2 - d * 0.5 : g0.y + R * k * 0.4; if (!withYields) y = Math.max(y, plateLow(u.at, g0) + 9 + d * 0.5); }
+        else if (city) { x += withYields ? 0 : pose && !pose.ship ? pose.ox * R : R * 0.36; y = withYields ? plateLow(u.at, g0) + 6 + d * 0.5 : pose && !pose.ship ? g0.y + pose.oz * R * k - R * 0.2 - d * 0.5 : g0.y + R * k * 0.4; if (!withYields) y = Math.max(y, plateLow(u.at, g0) + 9 + d * 0.5); }
         else if (withYields && !p.moving) y = g0.y - R * k * 0.34;
         else { const top = ctx.project(x0, (pose ? pose.y + pose.top : 0.4) + 0.05, z0, A); y = Math.min(top.y - d * 0.5, g0.y - R * 0.3); }
         list.push({ p, u, x, y, d, R, city });
@@ -106,14 +108,14 @@
       for (const i of targets) { const q = spot(i); if (!on(q)) continue; const d = clamp(q.s * 0.62, 24, 60), y = q.y; for (const [w, col] of [[6, INK], [3.5, '#e8402c']]) { c.lineWidth = w; c.strokeStyle = col; c.beginPath(); c.arc(q.x, y, d * 0.62, 0, TAU); for (let n = 0; n < 4; n++) { const a = n * TAU / 4; c.moveTo(q.x + Math.cos(a) * d * 0.48, y + Math.sin(a) * d * 0.48); c.lineTo(q.x + Math.cos(a) * d * 0.8, y + Math.sin(a) * d * 0.8); } c.stroke(); } }
 
       // cities
-      for (const { c: x, q } of cities) {
+      const plates = []; for (const { c: x, q } of cities) {
         const mine = x.owner === me, minor = !!x.minor && x.owner === 2, minus = lose.get('c' + x.id), plan = mine && orders && orders.cities && orders.cities[x.id], queue = plan && plan.queue ? plan.queue : x.queue, item = mine && queue.length ? queue[0] : null, patron = minor && FT.render.suzerain ? FT.render.suzerain(s, x) : null, h = plateH(q.s), low = plateLow(x.at, q);
         const at = K.cityPlate(c, x, FT.render.cityColors ? FT.render.cityColors(s, x) : ctx.colors[x.owner], { x: q.x, y: low + q.s * (placing && !withYields ? 1.3 : 0.72), /* not under the chips of the tile behind */ R: q.s, item, done: item ? progress(s, x, item) : 0, max: FT.rules && FT.rules.cityMaxHp ? FT.rules.cityMaxHp(s, x) : D.CITY.hp, minus, kind: minor ? x.minor : null, patron: patron == null ? null : ctx.colors[patron] });
-        signs.push({ tile: x.at, ...at }); if (minus) tags.push([minus, q.x, low + h * 0.7, q.s]);
+        signs.push({ tile: x.at, ...at }); plates.push(at); if (minus) tags.push([minus, q.x, low + h * 0.7, q.s]);
       }
 
-      // which resource it is, in the upper left of its tile: with the yields, and while somebody looks for a place to work or to settle
-      const seeker = selUnit && (D.UNITS[selUnit.type] || {}).cls === 'civilian'; if ((withYields || seeker || placing) && !v.playing && GL.scene) for (const i of visible) if (v.seen[i] && s.tiles[i].r && !cityOn.has(i)) { const id = GL.scene.resourceOf(s, me, i), q = id && spot(i); if (!q || q.s < 26 || !on(q)) continue; const r = clamp(q.s * 0.15, 6.5, 12), x = q.x - q.s * 0.52, y = q.y - q.s * k * 0.34, n = box.size(Math.round(r * 2 * box.dpr)), cv = box.get('r' + id + n, n, n, g => { g.translate(-n / 2, -n / 2); K.paintIcon(g, id, n); }); if (cv) { K.bubble(c, x, y, r * 1.3, CREAM, '#8a6a3c'); c.drawImage(cv, x - r, y - r, r * 2, r * 2); } }
+      // which resource it is, in the upper left of its tile, or as far to the right as the name of a city next to it reaches: with the yields, and while somebody looks for a place to work or to settle
+      const seeker = selUnit && (D.UNITS[selUnit.type] || {}).cls === 'civilian'; if ((withYields || seeker || placing) && !v.playing && GL.scene) for (const i of visible) if (v.seen[i] && s.tiles[i].r && !cityOn.has(i)) { const id = GL.scene.resourceOf(s, me, i), q = id && spot(i); if (!q || q.s < 26 || !on(q)) continue; const r = clamp(q.s * 0.15, 6.5, 12), y = q.y - q.s * k * 0.34, e = r * 1.3 + 1.5, n = box.size(Math.round(r * 2 * box.dpr)), cv = box.get('r' + id + n, n, n, g => { g.translate(-n / 2, -n / 2); K.paintIcon(g, id, n); }); if (cv) { let x = q.x - q.s * 0.52; for (const p of plates) if (x + e > p.x && x - e < p.x + p.w && y + e > p.y && y - e < p.y + p.h) x = p.x + p.w * 0.5 < q.x ? Math.min(p.x + p.w + e, q.x + q.s * 0.6) : p.x - e; K.bubble(c, x, y, r * 1.3, CREAM, '#8a6a3c'); c.drawImage(cv, x - r, y - r, r * 2, r * 2); } }
 
       // yields last: nothing may cover them
       if (withYields && !v.playing) for (const i of visible) if (v.seen[i] && !cityOn.has(i) && !spotOn.has(i)) { const q = spot(i); if (on(q)) K.yieldPlates(c, box, yieldsAt(s, me == null ? 0 : me, i), q.x, lowY(q, k), q.s * (k < 0.8 ? 0.92 : 1)); }
